@@ -88,10 +88,17 @@ public static class NvidiaTools
 
     private static Target? SearchInstall()
     {
-        foreach (var (label, path) in CandidatePaths())
+        try
         {
-            if (File.Exists(path))
-                return new Target(label, path, ShellApp: false);
+            foreach (var (label, path) in CandidatePaths())
+            {
+                if (File.Exists(path))
+                    return new Target(label, path, ShellApp: false);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn("NVIDIA: could not search installed paths.", ex);
         }
 
         return null;
@@ -145,10 +152,19 @@ public static class NvidiaTools
             Environment.GetFolderPath(Environment.SpecialFolder.StartMenu)
         };
 
-        var shortcuts = roots
-            .Where(root => !string.IsNullOrEmpty(root))
-            .SelectMany(EnumerateShortcuts)
-            .ToList();
+        List<string> shortcuts;
+        try
+        {
+            shortcuts = roots
+                .Where(root => !string.IsNullOrEmpty(root))
+                .SelectMany(EnumerateShortcuts)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn("NVIDIA: could not read the Start Menu.", ex);
+            return null;
+        }
 
         foreach (var (label, needle) in new[]
                  {
