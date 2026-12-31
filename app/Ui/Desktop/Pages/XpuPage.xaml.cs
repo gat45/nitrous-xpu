@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Nitrous.Localization;
@@ -19,9 +21,7 @@ namespace Nitrous.Ui.Desktop.Pages;
 /// <summary>The XPU page: NPU, iGPU 880M, dGPU, CPU/RAM and processes, read live from xpu-observer.</summary>
 public sealed partial class XpuPage : UserControl
 {
-    private const double TileWidth = 150;
     private const double TileGap = 8;
-    private const double TileInnerWidth = TileWidth - 20;
 
     private DispatcherTimer? _timer;
     private bool _busy;
@@ -102,7 +102,7 @@ public sealed partial class XpuPage : UserControl
         var card = new ChamferedBorder
         {
             Style = (Style)FindResource("DashPanel"),
-            Margin = new Thickness(0, 0, 0, 8)
+            Margin = new Thickness(0, 0, 0, 10)
         };
 
         var body = new StackPanel();
@@ -111,24 +111,25 @@ public sealed partial class XpuPage : UserControl
         header.Children.Add(new Border
         {
             Width = 3,
-            Height = 11,
-            Margin = new Thickness(0, 0, 7, 0),
+            Height = 14,
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = System.Windows.VerticalAlignment.Center,
             Background = (Brush)FindResource("AccentBrush")
         });
         header.Children.Add(new TrackedTextBlock
         {
             Style = (Style)FindResource("CardTitle"),
-            Text = Loc.T(device.Title)
+            Text = Loc.T(device.Title).ToUpperInvariant()
         });
         if (!string.IsNullOrWhiteSpace(device.Subtitle))
         {
             header.Children.Add(new TextBlock
             {
                 Text = device.Subtitle,
-                FontSize = 9.5,
+                FontSize = 10.5,
                 Margin = new Thickness(10, 0, 0, 0),
                 VerticalAlignment = System.Windows.VerticalAlignment.Center,
-                Foreground = (Brush)FindResource("TextDimBrush")
+                Foreground = (Brush)FindResource("TextMutedBrush")
             });
         }
         body.Children.Add(header);
@@ -139,37 +140,63 @@ public sealed partial class XpuPage : UserControl
             {
                 Text = "n/d",
                 FontSize = 10,
-                Margin = new Thickness(0, 8, 0, 0),
+                Margin = new Thickness(0, 10, 0, 0),
                 Foreground = (Brush)FindResource("TextMutedBrush")
             });
             card.Child = body;
             return card;
         }
 
+        var lines = new List<string>();
+        foreach (var detail in device.Details)
+            if (!string.IsNullOrWhiteSpace(detail)) lines.Add(Loc.T(detail));
+
         if (device.Metrics.Count > 0)
         {
-            var tiles = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+            var tiles = new UniformGrid
+            {
+                Columns = ColumnsFor(device.Metrics.Count),
+                Margin = new Thickness(0, 12, 0, 0)
+            };
             foreach (var metric in device.Metrics)
                 tiles.Children.Add(BuildTile(metric));
             body.Children.Add(tiles);
         }
 
-        foreach (var detail in device.Details)
+        if (lines.Count > 0)
         {
-            if (string.IsNullOrWhiteSpace(detail)) continue;
-            body.Children.Add(new TextBlock
+            var footer = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+            footer.Children.Add(new Border
             {
-                Text = Loc.T(detail),
-                FontSize = 9.5,
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 15,
-                Margin = new Thickness(0, 0, 0, 4),
-                Foreground = (Brush)FindResource("TextMutedBrush")
+                Height = 1,
+                Margin = new Thickness(0, 0, TileGap, 8),
+                Background = (Brush)FindResource("LineBrush")
             });
+            foreach (var line in lines)
+            {
+                footer.Children.Add(new TextBlock
+                {
+                    Text = line,
+                    FontSize = 10,
+                    TextWrapping = TextWrapping.Wrap,
+                    LineHeight = 16,
+                    Margin = new Thickness(0, 0, 0, 3),
+                    Foreground = (Brush)FindResource("TextMutedBrush")
+                });
+            }
+            body.Children.Add(footer);
         }
 
         card.Child = body;
         return card;
+    }
+
+    // Fill the card width evenly: 1 to 4 metrics take one row, 6 take two rows of 3, 12 three rows of 4.
+    private static int ColumnsFor(int count)
+    {
+        if (count <= 4) return count;
+        if (count % 4 == 0 || count % 3 != 0) return 4;
+        return 3;
     }
 
     private FrameworkElement BuildTile(XpuMetric metric)
@@ -192,13 +219,13 @@ public sealed partial class XpuPage : UserControl
         var valueRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 2, 0, 0)
+            Margin = new Thickness(0, 4, 0, 0)
         };
         valueRow.Children.Add(new TextBlock
         {
             Text = missing ? "n/d" : metric.Value,
-            FontSize = missing ? 15 : 20,
-            FontWeight = FontWeights.Bold,
+            FontSize = missing ? 16 : 22,
+            FontWeight = FontWeights.SemiBold,
             Foreground = missing ? muted : primary
         });
         if (!missing && !string.IsNullOrWhiteSpace(metric.Unit))
@@ -206,8 +233,8 @@ public sealed partial class XpuPage : UserControl
             valueRow.Children.Add(new TextBlock
             {
                 Text = metric.Unit,
-                FontSize = 9.5,
-                Margin = new Thickness(4, 0, 0, 3),
+                FontSize = 10,
+                Margin = new Thickness(4, 0, 0, 4),
                 VerticalAlignment = System.Windows.VerticalAlignment.Bottom,
                 Foreground = muted
             });
@@ -216,31 +243,33 @@ public sealed partial class XpuPage : UserControl
 
         if (metric.Fraction is { } fraction)
         {
-            var track = new Border
+            var clamped = Math.Clamp(fraction, 0, 1);
+            var barBrush = clamped >= 0.9
+                ? (Brush)FindResource("DangerBrush")
+                : clamped >= 0.75
+                    ? (Brush)FindResource("WarnBrush")
+                    : (Brush)FindResource("AccentBrush");
+            var track = new Grid
             {
-                Height = 3,
-                Width = TileInnerWidth,
-                Margin = new Thickness(0, 6, 0, 0),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                Height = 4,
+                Margin = new Thickness(0, 8, 0, 0),
                 Background = (Brush)FindResource("LineBrush")
             };
-            if (fraction > 0.005)
+            if (clamped > 0.005)
             {
-                track.Child = new Border
-                {
-                    Width = Math.Max(2, TileInnerWidth * fraction),
-                    HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
-                    Background = (Brush)FindResource("AccentBrush")
-                };
+                track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(clamped, GridUnitType.Star) });
+                track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - clamped, GridUnitType.Star) });
+                var fill = new Border { Background = barBrush };
+                Grid.SetColumn(fill, 0);
+                track.Children.Add(fill);
             }
             stack.Children.Add(track);
         }
 
         return new Border
         {
-            Width = TileWidth,
             Margin = new Thickness(0, 0, TileGap, TileGap),
-            Padding = new Thickness(10, 8, 10, 8),
+            Padding = new Thickness(12, 10, 12, 10),
             Background = (Brush)FindResource("WellBrush"),
             BorderBrush = (Brush)FindResource("LineBrush"),
             BorderThickness = new Thickness(1),
