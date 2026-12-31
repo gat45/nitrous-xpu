@@ -188,10 +188,12 @@ public sealed partial class AppsPage : UserControl
     internal void OnShown()
     {
         RefreshStatuses();
-        _timer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-        if (_timer.IsEnabled) return;
-        _timer.Tick += Timer_Tick;
-        _timer.Start();
+        if (_timer is null)
+        {
+            _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            _timer.Tick += Timer_Tick;
+        }
+        if (!_timer.IsEnabled) _timer.Start();
     }
 
     internal void OnHidden()

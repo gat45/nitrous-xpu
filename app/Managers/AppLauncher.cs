@@ -353,8 +353,15 @@ public static class AppLauncher
                 using var p = Process.Start(psi);
                 if (p is not null)
                 {
-                    var text = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(8000);
+                    // Drain both pipes while waiting: a synchronous ReadToEnd makes the timeout useless
+                    // and an unread stderr pipe blocks flm once it is full.
+                    var stdout = p.StandardOutput.ReadToEndAsync();
+                    _ = p.StandardError.ReadToEndAsync();
+                    var text = "";
+                    if (p.WaitForExit(8000) && stdout.Wait(1000))
+                        text = stdout.Result;
+                    else
+                        try { p.Kill(true); } catch { }
                     if (!string.IsNullOrWhiteSpace(text))
                     {
                         using var doc = JsonDocument.Parse(text);
@@ -496,7 +503,8 @@ public static class AppLauncher
                 var parts = Regex.Split(line, @"\s+");
                 if (parts.Length < 5) continue;
                 if (!parts[1].EndsWith(":" + port, StringComparison.Ordinal)) continue;
-                if (!string.Equals(parts[3], "LISTENING", StringComparison.OrdinalIgnoreCase)) continue;
+                // The state column is translated by Windows; a listener has a foreign port of 0.
+                if (!parts[2].EndsWith(":0", StringComparison.Ordinal)) continue;
                 if (int.TryParse(parts[4], out var pid) && pid > 0) pids.Add(pid);
             }
         }
@@ -535,16 +543,18 @@ public static class AppLauncher
         {
             try
             {
-                // Escape the WQL LIKE wildcards too: a model name can contain '_'.
+                // WQL LIKE wildcards are escaped with brackets ('[' first); backslash and quote are
+                // string-literal escapes.
                 var like = entry.CmdContains.Replace("\\", "\\\\").Replace("'", "\\'")
-                    .Replace("%", "\\%").Replace("_", "\\_");
+                    .Replace("[", "[[]").Replace("%", "[%]").Replace("_", "[_]");
                 using var searcher = new ManagementObjectSearcher(
-                    $"SELECT ProcessId FROM Win32_Process WHERE CommandLine LIKE '%{like}%'");
+                    $"SELECT ProcessId, CommandLine FROM Win32_Process WHERE CommandLine LIKE '%{like}%'");
                 foreach (ManagementObject obj in searcher.Get())
                 {
                     try
                     {
-                        if (obj["ProcessId"] is not null)
+                        if (obj["ProcessId"] is not null &&
+                            ContainsToken(obj["CommandLine"] as string, entry.CmdContains))
                             pids.Add(Convert.ToInt32(obj["ProcessId"]));
                     }
                     catch
@@ -561,11 +571,42 @@ public static class AppLauncher
 
         if (entry.MatchPort && entry.Port is int port)
         {
-            foreach (var pid in PortPids(port)) pids.Add(pid);
+            // Another program may hold the port: only take a listener that belongs to this tool.
+            foreach (var pid in PortPids(port))
+                if (BelongsTo(pid, entry)) pids.Add(pid);
         }
 
         pids.Remove(Environment.ProcessId);
         return pids.Where(p => p > 4).ToList();
+    }
+
+    /// <summary>True when <paramref name="token"/> is not merely the start of a longer model name.</summary>
+    private static bool ContainsToken(string? commandLine, string token)
+    {
+        if (commandLine is null) return false;
+        return Regex.IsMatch(commandLine, Regex.Escape(token) + @"(?![\w.\-:])", RegexOptions.IgnoreCase);
+    }
+
+    /// <summary>True when the process runs from the tool's folder or names it on its command line.</summary>
+    private static bool BelongsTo(int pid, AppEntry entry)
+    {
+        if (string.IsNullOrEmpty(entry.Folder)) return false;
+        var folder = entry.Folder.TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                $"SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE ProcessId = {pid}");
+            foreach (ManagementObject obj in searcher.Get())
+            {
+                if ((obj["ExecutablePath"] as string)?.StartsWith(folder, StringComparison.OrdinalIgnoreCase) == true) return true;
+                if ((obj["CommandLine"] as string)?.Contains(folder, StringComparison.OrdinalIgnoreCase) == true) return true;
+            }
+        }
+        catch
+        {
+            // ownership unknown: leave the process alone
+        }
+        return false;
     }
 
     public static string Status(AppEntry entry)
