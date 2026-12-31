@@ -51,6 +51,8 @@ public sealed partial class DesktopDashboard : Window
     // SILICON, LIGHT and SETUP are built on first navigation. Parsing all four pages with the
     // window was the largest part of the launch burst, and most sessions never open SETUP.
     private SiliconPage? _silicon;
+    private XpuPage? _xpu;
+    private AppsPage? _apps;
     private LightPage? _light;
     private SetupPage? _setup;
     private ScenesPage? _scenes;
@@ -690,6 +692,8 @@ public sealed partial class DesktopDashboard : Window
     private void NavGpuBtn_Click(object sender, RoutedEventArgs e) => ShowPage(1);
     private void NavKeyboardBtn_Click(object sender, RoutedEventArgs e) => ShowPage(2);
     private void NavScenesBtn_Click(object sender, RoutedEventArgs e) => ShowPage(3);
+    private void NavXpuBtn_Click(object sender, RoutedEventArgs e) => ShowPage(5);
+    private void NavAppsBtn_Click(object sender, RoutedEventArgs e) => ShowPage(6);
     private void NavSetBtn_Click(object sender, RoutedEventArgs e) => ShowPage(4);
 
     private void GotoSilicon_Click(object sender, RoutedEventArgs e) => ShowPage(1);
@@ -712,6 +716,8 @@ public sealed partial class DesktopDashboard : Window
         2 => Lighting,
         3 => Scenes,
         4 => Setup,
+        5 => Xpu,
+        6 => Apps,
         _ => DashPage
     };
 
@@ -747,6 +753,12 @@ public sealed partial class DesktopDashboard : Window
         if (index == 4) Setup.Visibility = Visibility.Visible;
         else if (_setup is not null) _setup.Visibility = Visibility.Collapsed;
 
+        if (index == 5) Xpu.Visibility = Visibility.Visible;
+        else if (_xpu is not null) _xpu.Visibility = Visibility.Collapsed;
+
+        if (index == 6) Apps.Visibility = Visibility.Visible;
+        else if (_apps is not null) _apps.Visibility = Visibility.Collapsed;
+
         // The category slide starts in this frame. ShowCategory is deferred for its firmware reads,
         // and starting the slide there instead left the content parked at the offset for ~60 ms -
         // a pop and then a slide, which reads as a bounce.
@@ -763,6 +775,8 @@ public sealed partial class DesktopDashboard : Window
         // Leaving LIGHT is just stopping a timer; everything that reads or builds waits until the
         // new page has painted, so a slow firmware or NVML read can never hold up the click.
         if (index != 2) _light?.OnHidden();
+        if (index != 5) _xpu?.OnHidden();
+        if (index != 6) _apps?.OnHidden();
 
         var target = index;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
@@ -773,6 +787,8 @@ public sealed partial class DesktopDashboard : Window
             if (target == 2) _light?.OnShown();
             if (target == 3) _scenes?.OnShown();
             if (target == 4) _setup?.ShowCategory();
+            if (target == 5) _xpu?.OnShown();
+            if (target == 6) _apps?.OnShown();
 
             if (target != 0) return;
 
@@ -788,9 +804,9 @@ public sealed partial class DesktopDashboard : Window
 
     private void ApplyNavColours()
     {
-        var icons = new[] { NavDashIcon, NavGpuIcon, NavKeyboardIcon, NavScenesIcon, NavSetIcon };
-        var labels = new[] { NavDashText, NavGpuText, NavKeyboardText, NavScenesText, NavSetText };
-        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn };
+        var icons = new[] { NavDashIcon, NavGpuIcon, NavKeyboardIcon, NavScenesIcon, NavSetIcon, NavXpuIcon, NavAppsIcon };
+        var labels = new[] { NavDashText, NavGpuText, NavKeyboardText, NavScenesText, NavSetText, NavXpuText, NavAppsText };
+        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn, NavXpuBtn, NavAppsBtn };
 
         for (var i = 0; i < icons.Length; i++)
         {
@@ -815,7 +831,7 @@ public sealed partial class DesktopDashboard : Window
     /// </summary>
     private void MoveNavIndicator()
     {
-        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn };
+        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn, NavXpuBtn, NavAppsBtn };
         if (_page < 0 || _page >= buttons.Length) return;
 
         var button = buttons[_page];
@@ -1383,6 +1399,8 @@ public sealed partial class DesktopDashboard : Window
     private LightPage Lighting => _light ??= Add(new LightPage());
     private SetupPage Setup => _setup ??= Add(new SetupPage());
     private ScenesPage Scenes => _scenes ??= Add(new ScenesPage());
+    private XpuPage Xpu => _xpu ??= Add(new XpuPage());
+    private AppsPage Apps => _apps ??= Add(new AppsPage());
 
     private T Add<T>(T page) where T : UIElement
     {

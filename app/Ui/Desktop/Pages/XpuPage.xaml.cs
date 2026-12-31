@@ -104,10 +104,10 @@ public sealed partial class XpuPage : UserControl
     private FrameworkElement BuildSummary(XpuSnapshot snapshot)
     {
         var tiles = new UniformGrid { Columns = 4, Margin = new Thickness(0, 12, 0, 0) };
-        tiles.Children.Add(BuildTile(Find(snapshot.Npu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "NPU"));
-        tiles.Children.Add(BuildTile(Find(snapshot.Dgpu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "RTX (dGPU)"));
-        tiles.Children.Add(BuildTile(Find(snapshot.Cpu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "CPU"));
-        tiles.Children.Add(BuildTile(Find(snapshot.Cpu, "RAM use") ?? new XpuMetric("RAM use", "n/d", "%"), "RAM"));
+        tiles.Children.Add(BuildTile(Find(snapshot.Npu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "NPU", "AccentBrush"));
+        tiles.Children.Add(BuildTile(Find(snapshot.Dgpu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "RTX (dGPU)", "SuccessBrush"));
+        tiles.Children.Add(BuildTile(Find(snapshot.Cpu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "CPU", "WarnBrush"));
+        tiles.Children.Add(BuildTile(Find(snapshot.Cpu, "RAM use") ?? new XpuMetric("RAM use", "n/d", "%"), "RAM", "CyanBrush"));
         return BuildCardShell("At a glance", Loc.T("The four figures to check first."), "AccentBrush", null, tiles, null);
     }
 
@@ -141,7 +141,7 @@ public sealed partial class XpuPage : UserControl
                 Margin = new Thickness(0, 12, 0, 0)
             };
             foreach (var metric in device.Metrics)
-                tiles.Children.Add(BuildTile(metric));
+                tiles.Children.Add(BuildTile(metric, null, accentKey));
             content = tiles;
         }
 
@@ -193,7 +193,8 @@ public sealed partial class XpuPage : UserControl
         titleRow.Children.Add(new TrackedTextBlock
         {
             Style = (Style)FindResource("CardTitle"),
-            Text = Loc.T(title).ToUpperInvariant()
+            Text = Loc.T(title).ToUpperInvariant(),
+            Foreground = (Brush)FindResource(accentKey)
         });
         if (!string.IsNullOrWhiteSpace(subtitle))
         {
@@ -230,6 +231,12 @@ public sealed partial class XpuPage : UserControl
             Grid.SetColumn(pill, 1);
             header.Children.Add(pill);
         }
+        body.Children.Add(new Border
+        {
+            Height = 3,
+            Margin = new Thickness(0, 0, 0, 10),
+            Background = (Brush)FindResource(accentKey)
+        });
         body.Children.Add(header);
 
         if (content is not null) body.Children.Add(content);
@@ -275,7 +282,7 @@ public sealed partial class XpuPage : UserControl
         return 3;
     }
 
-    private FrameworkElement BuildTile(XpuMetric metric, string? labelOverride = null)
+    private FrameworkElement BuildTile(XpuMetric metric, string? labelOverride = null, string? accentKey = null)
     {
         var primary = (Brush)FindResource("TextPrimaryBrush");
         var dim = (Brush)FindResource("TextDimBrush");
@@ -300,9 +307,9 @@ public sealed partial class XpuPage : UserControl
         valueRow.Children.Add(new TextBlock
         {
             Text = missing ? "n/d" : metric.Value,
-            FontSize = missing ? 16 : 22,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = missing ? muted : primary
+            FontSize = missing ? 16 : 24,
+            FontWeight = FontWeights.Bold,
+            Foreground = missing ? muted : (accentKey is not null ? (Brush)FindResource(accentKey) : primary)
         });
         if (!missing && !string.IsNullOrWhiteSpace(metric.Unit))
         {
@@ -325,10 +332,21 @@ public sealed partial class XpuPage : UserControl
                 : clamped >= 0.75
                     ? (Brush)FindResource("WarnBrush")
                     : (Brush)FindResource("AccentBrush");
+            if (!string.Equals(metric.Unit, "%", StringComparison.Ordinal))
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = clamped.ToString("P0"),
+                    FontSize = 9,
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+                    Margin = new Thickness(0, 6, 0, 0),
+                    Foreground = muted
+                });
+            }
             var track = new Grid
             {
-                Height = 4,
-                Margin = new Thickness(0, 8, 0, 0),
+                Height = 6,
+                Margin = new Thickness(0, 4, 0, 0),
                 Background = (Brush)FindResource("LineBrush")
             };
             if (clamped > 0.005)
@@ -342,13 +360,15 @@ public sealed partial class XpuPage : UserControl
             stack.Children.Add(track);
         }
 
+        var tileAccent = accentKey is not null ? (Brush)FindResource(accentKey) : (Brush)FindResource("LineBrush");
         var tile = new Border
         {
             Margin = new Thickness(0, 0, TileGap, TileGap),
-            Padding = new Thickness(12, 10, 12, 10),
+            Padding = new Thickness(14, 12, 14, 12),
             Background = (Brush)FindResource("WellBrush"),
-            BorderBrush = (Brush)FindResource("LineBrush"),
-            BorderThickness = new Thickness(1),
+            BorderBrush = tileAccent,
+            BorderThickness = new Thickness(1.5),
+            CornerRadius = new CornerRadius(8),
             Child = stack
         };
         if (missing) tile.Opacity = 0.7;

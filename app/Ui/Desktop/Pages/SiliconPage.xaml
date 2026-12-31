@@ -403,7 +403,7 @@
 												           TextWrapping="Wrap" LineHeight="14"
 												           Foreground="{DynamicResource TextDimBrush}"/>
 
-												<StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+												<StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0" IsEnabled="{Binding ManageCpuPower}">
 													<Button x:Name="CpuPowerCapResetButton" Content="{loc:Tr S0596}" Style="{StaticResource SmallButton}"
 													        Click="CpuPowerCapReset_Click"/>
 													<Button x:Name="CpuPowerCapApplyButton" Content="{loc:Tr S0597}" Style="{StaticResource AccentButton}"

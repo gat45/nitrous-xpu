@@ -79,6 +79,7 @@ public sealed partial class SiliconPage : UserControl
     internal void SetScrollbars(ScrollBarVisibility mode) => Scroller.VerticalScrollBarVisibility = mode;
 
     internal void RefreshCpuLimits(PowerProfile mode) => _cpuLimits.Refresh(mode);
+    internal void RefreshCpuLimitsForce(PowerProfile mode) => _cpuLimits.Refresh(mode);
 
     /// <summary>The limits card is greyed or shown by the master toggle; re-read it when it moves.</summary>
     private void ManageCpuPower_Changed(object sender, RoutedEventArgs e)
