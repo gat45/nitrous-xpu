@@ -1491,5 +1491,17 @@
   "{0}% · {1:0.0} Wh of {2:0.0} Wh when new": "{0}% · {1:0.0} Wh sur {2:0.0} Wh à l'état neuf",
   "The firmware refused the limit. Connect the charger with the battery below 80%, then try again.": "Le firmware a refusé la limite. Branchez le chargeur avec la batterie sous 80 %, puis réessayez.",
   "The firmware refused the change; the limit may still be in force.": "Le firmware a refusé le changement ; la limite peut rester en vigueur.",
-  "The GPU is powered but NVML stopped returning data. Deep GPU Telemetry was turned off automatically.": "Le GPU est alimenté, mais NVML ne renvoie plus de données. Deep GPU Telemetry a été désactivée automatiquement."
+  "The GPU is powered but NVML stopped returning data. Deep GPU Telemetry was turned off automatically.": "Le GPU est alimenté, mais NVML ne renvoie plus de données. Deep GPU Telemetry a été désactivée automatiquement.",
+  "Update observer": "Mettre à jour l'observer",
+  "Export": "Exporter",
+  "Updating observer...": "Mise à jour de l'observer...",
+  "Observer up to date.": "Observer à jour.",
+  "Observer updated: {0}": "Observer mis à jour : {0}",
+  "Update failed: {0}": "Échec de la mise à jour : {0}",
+  "Nothing to export yet.": "Rien à exporter pour le moment.",
+  "Exported: {0}": "Exporté : {0}",
+  "Export failed: {0}": "Échec de l'export : {0}",
+  "Recent reads": "Lectures récentes",
+  "Last 5 refreshes": "5 dernières lectures",
+  "No reads yet.": "Aucune lecture pour le moment."
 }

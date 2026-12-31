@@ -1491,5 +1491,17 @@
   "{0}% · {1:0.0} Wh of {2:0.0} Wh when new": "{0}% · {1:0.0} Вт·год із {2:0.0} Вт·год у новому стані",
   "The firmware refused the limit. Connect the charger with the battery below 80%, then try again.": "Прошивка відмовила в ліміті. Підключіть зарядний пристрій за заряду батареї нижче 80 % і повторіть спробу.",
   "The firmware refused the change; the limit may still be in force.": "Прошивка відмовила в зміні; ліміт може досі діяти.",
-  "The GPU is powered but NVML stopped returning data. Deep GPU Telemetry was turned off automatically.": "GPU живиться, але NVML перестав повертати дані. Глибоку телеметрію GPU було вимкнено автоматично."
+  "The GPU is powered but NVML stopped returning data. Deep GPU Telemetry was turned off automatically.": "GPU живиться, але NVML перестав повертати дані. Глибоку телеметрію GPU було вимкнено автоматично.",
+  "Update observer": "Update observer",
+  "Export": "Export",
+  "Updating observer...": "Updating observer...",
+  "Observer up to date.": "Observer up to date.",
+  "Observer updated: {0}": "Observer updated: {0}",
+  "Update failed: {0}": "Update failed: {0}",
+  "Nothing to export yet.": "Nothing to export yet.",
+  "Exported: {0}": "Exported: {0}",
+  "Export failed: {0}": "Export failed: {0}",
+  "Recent reads": "Recent reads",
+  "Last 5 refreshes": "Last 5 refreshes",
+  "No reads yet.": "No reads yet."
 }

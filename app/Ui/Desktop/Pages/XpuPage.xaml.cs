@@ -37,6 +37,8 @@ public sealed partial class XpuPage : UserControl
         EyebrowText.Text = Loc.T("TELEMETRY");
         SubtitleText.Text = Loc.T("NPU, 880M, GPU and CPU in one place.");
         RefreshButton.Content = Loc.T("Refresh");
+        UpdateObserverButton.Content = Loc.T("Update observer");
+        ExportButton.Content = Loc.T("Export");
         StatusText.Text = Loc.T("Live read from xpu-observer. Refresh every 5 s.");
         LegendText.Text = Loc.T("n/d = value not exposed by the driver or sensor. Hover a tile for a short explanation.");
     }
@@ -80,11 +82,11 @@ public sealed partial class XpuPage : UserControl
             var folder = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             var path = System.IO.Path.Combine(folder, $"xpu-snapshot-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
             await System.IO.File.WriteAllLinesAsync(path, _lastSnapshot.AllLines());
-            StatusText.Text = Loc.T("Exported: " + path);
+            StatusText.Text = Loc.F("Exported: {0}", path);
         }
         catch (Exception ex)
         {
-            StatusText.Text = Loc.T("Export failed: " + ex.Message);
+            StatusText.Text = Loc.F("Export failed: {0}", ex.Message);
         }
     }
 
@@ -114,17 +116,18 @@ public sealed partial class XpuPage : UserControl
             await process.WaitForExitAsync();
             if (process.ExitCode == 0)
             {
-                var message = string.IsNullOrWhiteSpace(output) ? "Observer up to date." : output.Trim();
-                StatusText.Text = Loc.T(message);
+                StatusText.Text = string.IsNullOrWhiteSpace(output)
+                    ? Loc.T("Observer up to date.")
+                    : Loc.F("Observer updated: {0}", output.Trim());
             }
             else
             {
-                StatusText.Text = Loc.T("Update failed: " + error.Trim());
+                StatusText.Text = Loc.F("Update failed: {0}", error.Trim());
             }
         }
         catch (Exception ex)
         {
-            StatusText.Text = Loc.T("Update failed: " + ex.Message);
+            StatusText.Text = Loc.F("Update failed: {0}", ex.Message);
         }
     }
 
@@ -326,8 +329,8 @@ public sealed partial class XpuPage : UserControl
         foreach (var entry in _history)
             lines.Add(BuildDetailLine(entry));
         if (lines.Count == 0)
-            lines.Add(BuildDetailLine("No reads yet."));
-        return BuildCardShell("Recent reads", "Last 5 refreshes", "TextDimBrush", null, null, lines);
+            lines.Add(BuildDetailLine(Loc.T("No reads yet.")));
+        return BuildCardShell(Loc.T("Recent reads"), Loc.T("Last 5 refreshes"), "TextDimBrush", null, null, lines);
     }
 
     private FrameworkElement BuildDetailLine(string detail)

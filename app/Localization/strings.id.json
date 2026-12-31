@@ -1491,5 +1491,17 @@
   "{0}% · {1:0.0} Wh of {2:0.0} Wh when new": "{0}% · {1:0.0} Wh dari {2:0.0} Wh saat baru",
   "The firmware refused the limit. Connect the charger with the battery below 80%, then try again.": "Firmware menolak batas tersebut. Sambungkan pengisi daya dengan baterai di bawah 80%, lalu coba lagi.",
   "The firmware refused the change; the limit may still be in force.": "Firmware menolak perubahan tersebut; batas mungkin masih berlaku.",
-  "The GPU is powered but NVML stopped returning data. Deep GPU Telemetry was turned off automatically.": "GPU bertenaga tetapi NVML berhenti mengembalikan data. Telemetri GPU mendalam dimatikan secara otomatis."
+  "The GPU is powered but NVML stopped returning data. Deep GPU Telemetry was turned off automatically.": "GPU bertenaga tetapi NVML berhenti mengembalikan data. Telemetri GPU mendalam dimatikan secara otomatis.",
+  "Update observer": "Update observer",
+  "Export": "Export",
+  "Updating observer...": "Updating observer...",
+  "Observer up to date.": "Observer up to date.",
+  "Observer updated: {0}": "Observer updated: {0}",
+  "Update failed: {0}": "Update failed: {0}",
+  "Nothing to export yet.": "Nothing to export yet.",
+  "Exported: {0}": "Exported: {0}",
+  "Export failed: {0}": "Export failed: {0}",
+  "Recent reads": "Recent reads",
+  "Last 5 refreshes": "Last 5 refreshes",
+  "No reads yet.": "No reads yet."
 }

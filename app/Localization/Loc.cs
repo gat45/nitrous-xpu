@@ -39,7 +39,7 @@ internal static class Loc
 
     public static void Initialize()
     {
-        UseLanguage(SettingsManager.Get(SettingKey, "en"));
+        UseLanguage(SettingsManager.Get(SettingKey, "fr"));
     }
 
     public static void UseLanguage(string? code)
