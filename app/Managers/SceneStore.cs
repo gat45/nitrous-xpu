@@ -145,7 +145,11 @@ public static class SceneStore
     private const string SavedAtKey = "SceneSavedAt";
 
     private const string SeededKey = "ScenesSeeded";
-    private const int MaxScenes = 24;
+    public const int MaxScenes = 24;
+
+    /// <summary>True when a new scene may be added; editing an existing one always may.</summary>
+    public static bool CanAdd(int existingCount, bool editingExisting) =>
+        editingExisting || existingCount < MaxScenes;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -163,12 +167,36 @@ public static class SceneStore
         ["gaming-occasion"] = "Gaming occasion"
     };
 
+    private static readonly Dictionary<string, string> CanonicalDefaultDescriptions = new(StringComparer.Ordinal)
+    {
+        ["quiet-occasion"] = "Quiet profile for light work",
+        ["daily-occasion"] = "Balanced profile for everyday tasks",
+        ["gaming-occasion"] = "Performance profile for gaming"
+    };
+
+    private const string DescriptionsRevisionKey = "SceneDescriptionsRevision";
+
     public static List<Scene> Defaults() =>
     [
-        new() { Id = "quiet-occasion", Name = CanonicalDefaultNames["quiet-occasion"], Profile = PowerProfile.Quiet, Fan = AppFanMode.Auto },
-        new() { Id = "daily-occasion", Name = CanonicalDefaultNames["daily-occasion"], Profile = PowerProfile.Balanced, Fan = AppFanMode.Auto },
-        new() { Id = "gaming-occasion", Name = CanonicalDefaultNames["gaming-occasion"], Profile = PowerProfile.Performance, Fan = AppFanMode.Max }
+        new() { Id = "quiet-occasion", Name = CanonicalDefaultNames["quiet-occasion"], Description = CanonicalDefaultDescriptions["quiet-occasion"], Profile = PowerProfile.Quiet, Fan = AppFanMode.Auto },
+        new() { Id = "daily-occasion", Name = CanonicalDefaultNames["daily-occasion"], Description = CanonicalDefaultDescriptions["daily-occasion"], Profile = PowerProfile.Balanced, Fan = AppFanMode.Auto },
+        new() { Id = "gaming-occasion", Name = CanonicalDefaultNames["gaming-occasion"], Description = CanonicalDefaultDescriptions["gaming-occasion"], Profile = PowerProfile.Performance, Fan = AppFanMode.Max }
     ];
+
+    internal static bool FillStarterDescriptions(List<Scene> scenes)
+    {
+        var changed = false;
+        foreach (var scene in scenes)
+        {
+            if (CanonicalDefaultDescriptions.TryGetValue(scene.Id, out var description)
+                && string.IsNullOrWhiteSpace(scene.Description))
+            {
+                scene.Description = description;
+                changed = true;
+            }
+        }
+        return changed;
+    }
 
     /// <summary>
     /// Maps a default scene's localized seeded name back to its canonical English name. A custom name
@@ -204,10 +232,18 @@ public static class SceneStore
                 }
             }
 
-            if (repaired)
+            var filled = false;
+            if (SettingsManager.Get(DescriptionsRevisionKey, 0) < 1)
+            {
+                filled = FillStarterDescriptions(scenes);
+                SettingsManager.Save(DescriptionsRevisionKey, 1);
+            }
+
+            if (repaired || filled)
             {
                 SettingsManager.Save(ScenesKey, JsonSerializer.Serialize(scenes, JsonOptions));
-                Logger.Info("Scenes: repaired localized default scene names to canonical English.");
+                if (repaired)
+                    Logger.Info("Scenes: repaired localized default scene names to canonical English.");
             }
 
             return scenes;
@@ -236,11 +272,18 @@ public static class SceneStore
         Logger.Info($"Scenes: created the starter scenes ({string.Join(", ", scenes.Select(scene => scene.Name))}).");
     }
 
+    /// <summary>
+    /// Re-stamps <see cref="SavedAt"/> without writing the list. A dashboard multi-key write bumps
+    /// this before and after the writes so the tray's sync (which stands down for 2 s after a
+    /// save) never reads the live keys halfway through them.
+    /// </summary>
+    public static void TouchSavedAt() => SettingsManager.Save(SavedAtKey, DateTime.UtcNow.Ticks);
+
     public static void Save(IEnumerable<Scene> scenes)
     {
         // Stamped first: a tracker tick that lands between the stamp and the JSON sees the save
         // and stands down instead of reading the list mid-write.
-        SettingsManager.Save(SavedAtKey, DateTime.UtcNow.Ticks);
+        TouchSavedAt();
 
         var clean = Sanitize(scenes);
         SettingsManager.Save(ScenesKey, JsonSerializer.Serialize(clean, JsonOptions));
@@ -249,7 +292,19 @@ public static class SceneStore
         var active = SettingsManager.Get(ActiveKey, "");
         if (!string.IsNullOrEmpty(active) && clean.All(scene => scene.Id != active))
             SettingsManager.Save(ActiveKey, "");
+
+        // A deleted Auto-Switch scene must not linger in the AC/DC slots, or the
+        // dropdowns keep selecting a scene that no longer exists.
+        var ids = clean.Select(scene => scene.Id).ToList();
+        if (IsDanglingAutoSwitchId(SettingsManager.Get(AutoSwitchAcKey, ""), ids))
+            SettingsManager.Delete(AutoSwitchAcKey);
+        if (IsDanglingAutoSwitchId(SettingsManager.Get(AutoSwitchDcKey, ""), ids))
+            SettingsManager.Delete(AutoSwitchDcKey);
     }
+
+    /// <summary>True when a stored Auto-Switch id no longer belongs to any saved scene.</summary>
+    internal static bool IsDanglingAutoSwitchId(string? storedId, IEnumerable<string> sceneIds) =>
+        !string.IsNullOrEmpty(storedId) && !sceneIds.Contains(storedId);
 
     public static string ActiveId => SettingsManager.Get(ActiveKey, "");
 

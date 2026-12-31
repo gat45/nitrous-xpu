@@ -146,6 +146,8 @@ public static class AcerWmiManager
 
     public static bool IsHardwareSupported()
     {
+        if (_hardwareSupported is { } cached) return cached;
+
         return TryWithWmiLock(() =>
         {
             if (_hardwareSupported.HasValue) return _hardwareSupported.Value;
@@ -490,6 +492,9 @@ public static class AcerWmiManager
     /// </summary>
     public static (int Brightness, int TimeoutSeconds)? GetKeyboardBacklightTimeout()
     {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return HardwareSandbox.Laptop.ReadKeyboardTimeout();
+        #endif
         try
         {
             using var hid = AcerEcHid.Open();
@@ -508,6 +513,9 @@ public static class AcerWmiManager
     /// </summary>
     public static bool SetKeyboardBacklightTimeout(int timeoutSeconds, int? brightness = null)
     {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return HardwareSandbox.Laptop.WriteKeyboardTimeout(timeoutSeconds, brightness);
+        #endif
         try
         {
             using var hid = AcerEcHid.Open();
@@ -575,6 +583,9 @@ public static class AcerWmiManager
     /// </summary>
     public static bool? GetKeyboardAutoOff()
     {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return HardwareSandbox.Laptop.GetKeyboardAutoOff();
+        #endif
         var hotkey = KeyboardAutoOffHotkey();
         if (!TryReadActionFunction((uint)((hotkey << 8) | 0x80001), out var raw))
             return null;
@@ -588,6 +599,9 @@ public static class AcerWmiManager
     /// </summary>
     public static bool SetKeyboardAutoOff(bool enabled, int? brightness = null)
     {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return HardwareSandbox.Laptop.SetKeyboardAutoOff(enabled, brightness);
+        #endif
         var hotkey = KeyboardAutoOffHotkey();
         var level = NearestKeyboardBrightness(brightness ?? GetWmiKeyboardBacklight()?.Brightness ?? 100);
         var seconds = enabled ? 30 : 0;
@@ -612,14 +626,19 @@ public static class AcerWmiManager
     /// takes off, 50 and 100 and refuses 25 and 75, which made the box offer values that silently
     /// did nothing and made sound sync write levels the firmware rejected.
     /// </summary>
+#if SANDBOX
+    public static IReadOnlyList<int> KeyboardBrightnessLevels =>
+        HardwareSandbox.Active ? HardwareSandbox.Laptop.BrightnessLevels : _keyboardBrightnessLevels;
+#else
     public static IReadOnlyList<int> KeyboardBrightnessLevels => _keyboardBrightnessLevels;
+#endif
 
     /// <summary>
     /// True when this keyboard keeps fewer than five steps; the Fn key already covers that reduced
     /// set, so Nitrous offers no brightness control there.
     /// </summary>
     public static bool KeyboardBrightnessStepsReduced =>
-        _keyboardBrightnessLevels.Count < DefaultKeyboardBrightnessLevels.Length;
+        KeyboardBrightnessLevels.Count < DefaultKeyboardBrightnessLevels.Length;
 
     /// <summary>The nearest level the firmware keeps; anything else is discarded or coerced.</summary>
     public static int NearestKeyboardBrightness(int percent) =>
@@ -631,6 +650,9 @@ public static class AcerWmiManager
     /// </summary>
     public static IReadOnlyList<int> LoadKeyboardBrightnessLevels()
     {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return KeyboardBrightnessLevels;
+        #endif
         if (_keyboardBrightnessLevelsProbed) return _keyboardBrightnessLevels;
 
         // The dashboard runs the sweep and saves the result; the tray only reads it. Carry the
@@ -663,6 +685,9 @@ public static class AcerWmiManager
     /// </summary>
     public static IReadOnlyList<int> ProbeKeyboardBrightnessLevels()
     {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return KeyboardBrightnessLevels;
+        #endif
         LoadKeyboardBrightnessLevels();
         if (_keyboardBrightnessLevelsProbed)
             return _keyboardBrightnessLevels;
@@ -767,15 +792,25 @@ public static class AcerWmiManager
     }
 
     /// <summary>The first path that answers, in the order Nitrous prefers.</summary>
-    public static KeyboardBacklightPath GetKeyboardBacklightPath() =>
-        GetKeyboardBacklightTimeout() is not null ? KeyboardBacklightPath.EcHid
-        : GetWmiKeyboardBacklight() is not null ? KeyboardBacklightPath.Wmi
-        : KeyboardBacklightPath.None;    /// <summary>
+    public static KeyboardBacklightPath GetKeyboardBacklightPath()
+    {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return HardwareSandbox.Laptop.BrightnessPath;
+        #endif
+        return GetKeyboardBacklightTimeout() is not null ? KeyboardBacklightPath.EcHid
+            : GetWmiKeyboardBacklight() is not null ? KeyboardBacklightPath.Wmi
+            : KeyboardBacklightPath.None;
+    }
+
+    /// <summary>
     /// The brightness and timeout <c>APGeAction</c> keeps (byte 4 and byte 5 of the answer), or null
     /// when this model does not answer. Powers the WMI-only models (ANV15-41 and similar).
     /// </summary>
     public static (int Brightness, int TimeoutSeconds)? GetWmiKeyboardBacklight()
     {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return HardwareSandbox.Laptop.GetWmiKeyboardBacklight();
+        #endif
         var hotkey = KeyboardAutoOffHotkey();
         if (!TryReadActionFunction((uint)((hotkey << 8) | 0x80001), out var raw))
             return null;
@@ -824,6 +859,9 @@ public static class AcerWmiManager
     /// </summary>
     public static bool SetKeyboardBrightness(int brightness, bool verify = true)
     {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return HardwareSandbox.Laptop.SetKeyboardBrightness(NearestKeyboardBrightness(brightness));
+        #endif
         var level = NearestKeyboardBrightness(brightness);
 
         try
@@ -1048,6 +1086,9 @@ public static class AcerWmiManager
     /// </summary>
     public static (bool Supported, bool Locked)? GetWindowsKeyLock()
     {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return null;
+        #endif
         return TryWithWmiLock<(bool Supported, bool Locked)?>(() =>
         {
             if (ReadGamingMethodLocked(AcerWmiProtocol.GetGamingProfile, AcerWmiProtocol.ProfileQuery)
@@ -1068,6 +1109,9 @@ public static class AcerWmiManager
     /// </summary>
     public static bool SetWindowsKeyLock(bool locked)
     {
+        #if SANDBOX
+        if (HardwareSandbox.Active) return false;
+        #endif
         return TryWithWmiLock(() => InvokeGamingLocked(
             AcerWmiProtocol.SetGamingProfile,
             AcerWmiProtocol.WindowsKeyPayload(!locked).ToString()), fallback: false);
@@ -1266,8 +1310,8 @@ public static class AcerWmiManager
                     var gpuRpm = ReadAcerSensor(instance, AcerWmiProtocol.GpuFanRpm, AcerWmiProtocol.WordMask);
 
                     var gpuTemp = ReadAcerSensor(instance, AcerWmiProtocol.GpuTemperaturePrimary, AcerWmiProtocol.ByteMask);
-                    if (gpuTemp == 0) gpuTemp = ReadAcerSensor(instance, AcerWmiProtocol.GpuTemperatureFallbackA, AcerWmiProtocol.ByteMask);
-                    if (gpuTemp == 0) gpuTemp = ReadAcerSensor(instance, AcerWmiProtocol.GpuTemperatureFallbackB, AcerWmiProtocol.ByteMask);
+                    if (IsMissingGpuTemp(gpuTemp)) gpuTemp = ReadAcerSensor(instance, AcerWmiProtocol.GpuTemperatureFallbackA, AcerWmiProtocol.ByteMask);
+                    if (IsMissingGpuTemp(gpuTemp)) gpuTemp = ReadAcerSensor(instance, AcerWmiProtocol.GpuTemperatureFallbackB, AcerWmiProtocol.ByteMask);
 
                     if (cpuTemp == null && cpuRpm == null && gpuTemp == null && gpuRpm == null)
                         throw new InvalidOperationException("All Acer sensor reads failed.");
@@ -1328,6 +1372,9 @@ public static class AcerWmiManager
         }, fallback: 0);
     }
 
+    /// <summary>A GPU temperature read is missing when the sensor returned nothing or zero.</summary>
+    internal static bool IsMissingGpuTemp(int? gpuTemp) => gpuTemp is null or 0;
+
     /// <summary>Reads only the GPU temperature sensor.</summary>
     public static int GetGpuTemperature()
     {
@@ -1341,9 +1388,9 @@ public static class AcerWmiManager
                     if (instance == null) return 0;
 
                     int? gpuTemp = ReadAcerSensor(instance, AcerWmiProtocol.GpuTemperaturePrimary, AcerWmiProtocol.ByteMask);
-                    if (gpuTemp is null or 0)
+                    if (IsMissingGpuTemp(gpuTemp))
                         gpuTemp = ReadAcerSensor(instance, AcerWmiProtocol.GpuTemperatureFallbackA, AcerWmiProtocol.ByteMask);
-                    if (gpuTemp is null or 0)
+                    if (IsMissingGpuTemp(gpuTemp))
                         gpuTemp = ReadAcerSensor(instance, AcerWmiProtocol.GpuTemperatureFallbackB, AcerWmiProtocol.ByteMask);
                     if (gpuTemp == null)
                         throw new InvalidOperationException("Acer GPU temperature read failed.");

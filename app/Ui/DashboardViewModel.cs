@@ -27,6 +27,7 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
     private readonly ActionDebouncer _fanDebouncer = new();
     private readonly NvidiaGpuManager _gpuManager = new();
     private readonly CpuPowerSampler _cpuPowerSampler = new();
+    private readonly CpuClock _cpuClock = new();
     private CancellationTokenSource? _pollingCts;
     private volatile bool _telemetryEnabled = true;
     private volatile bool _gpuTelemetryActive;
@@ -444,6 +445,8 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
             // Nothing can be read from it either: show what is saved for the active profile instead
             // of leaving the last live values or zeros.
             if (value && ManageGpuClocks) ShowSavedGpuOffsetsWhileAsleep();
+            else RefreshSavedGpuTuningText();
+            OnPropertyChanged(nameof(GpuAsleepSavedNoticeText));
         }
     }
 
@@ -487,8 +490,15 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
     public string TemperatureUnitText
     {
         get => _temperatureUnitText;
-        set => SetProperty(ref _temperatureUnitText, value);
+        set
+        {
+            if (!SetProperty(ref _temperatureUnitText, value)) return;
+            OnPropertyChanged(nameof(CpuTempWarnText));
+        }
     }
+
+    /// <summary>The SILICON vitals strip's warn threshold, in the user's unit (85 °C / 185 °F).</summary>
+    public string CpuTempWarnText => TemperatureDisplay.Short(85);
 
     private double _gpuArcPercent;
     public double GpuArcPercent
@@ -643,9 +653,63 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         {
             if (!SetProperty(ref _gpuThermalTargetNow, value)) return;
             OnPropertyChanged(nameof(GpuThermalTargetLabelText));
+            OnPropertyChanged(nameof(GpuThermalTargetDisplayText));
         }
     }
     public string GpuThermalTargetLabelText => Loc.F("TARGET {0} °C", GpuThermalTargetNow);
+    public string GpuThermalTargetDisplayText =>
+        GpuThermalTargetNow > 0 ? TemperatureDisplay.Short(GpuThermalTargetNow) : Loc.T("Not set");
+
+    private string _savedGpuCoreText = "+0 MHz";
+    public string SavedGpuCoreText
+    {
+        get => _savedGpuCoreText;
+        private set => SetProperty(ref _savedGpuCoreText, value);
+    }
+
+    private string _savedGpuMemoryText = "+0 MHz";
+    public string SavedGpuMemoryText
+    {
+        get => _savedGpuMemoryText;
+        private set => SetProperty(ref _savedGpuMemoryText, value);
+    }
+
+    private string _savedGpuThermalText = Loc.T("Not set");
+    public string SavedGpuThermalText
+    {
+        get => _savedGpuThermalText;
+        private set => SetProperty(ref _savedGpuThermalText, value);
+    }
+
+    private string _savedGpuClockCapText = Loc.T("No cap");
+    public string SavedGpuClockCapText
+    {
+        get => _savedGpuClockCapText;
+        private set => SetProperty(ref _savedGpuClockCapText, value);
+    }
+
+    /// <summary>Updates the read-only saved GPU tuning summary strictly from persisted settings (never wakes dGPU).</summary>
+    public void RefreshSavedGpuTuningText()
+    {
+        var profile = NvidiaGpuManager.TuningProfile();
+        var core = SettingsManager.Get($"GpuCore_{profile}", 0);
+        var mem = SettingsManager.Get($"GpuMemory_{profile}", 0);
+        // ClampOffsets follows AllowNegativeGpuOffsets, so a stored negative stops being
+        // shown (and read as applying) once that opt-in is off.
+        core = NvidiaGpuManager.ClampOffsets(core, mem, out mem);
+        var thermal = GpuThermalTarget.SavedFor(profile);
+        var cap = GpuClockLimit.SavedFor(profile);
+
+        SavedGpuCoreText = $"{NvidiaGpuManager.FormatOffset(core)} MHz";
+        SavedGpuMemoryText = $"{NvidiaGpuManager.FormatOffset(mem)} MHz";
+        SavedGpuThermalText = thermal > 0 ? TemperatureDisplay.Short(thermal) : Loc.T("Not set");
+        SavedGpuClockCapText = cap > 0 ? Loc.F("{0} MHz", cap) : Loc.T("No cap");
+    }
+
+    /// <summary>Asleep notice: saved values only apply when Nitrous manages GPU clocks; otherwise say so.</summary>
+    public string GpuAsleepSavedNoticeText => ManageGpuClocks
+        ? Loc.T("The GPU is asleep (D3). Tuning is read-only until it wakes; these saved values apply then.")
+        : Loc.T("GPU clock management is off. Nitrous will not write GPU clocks. Current offsets are left as they are.");
 
     /// <summary>The driver's current core-clock cap as last read on the GPU page; 0 when none.</summary>
     private int _gpuClockCapNow;
@@ -907,8 +971,14 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
     }
 
     private int _deepTelemetryFailures;
-    private bool _nvmlEmptyWarned;
     private bool _isApplyingClocks;
+    private int _applyFlashSeq;
+    private int _fanSwitchSeq;
+    private readonly SemaphoreSlim _fanModeGate = new(1, 1);
+    private int _chargeLimitSeq;
+    private readonly SemaphoreSlim _chargeLimitGate = new(1, 1);
+    private int _manageCpuPowerSeq;
+    private readonly SemaphoreSlim _manageCpuPowerGate = new(1, 1);
     private bool _disposed;
 
     private bool _loadingBoostModes;
@@ -1004,101 +1074,139 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
     {
         if (_isApplyingClocks) return;
 
-        SceneTuningOverlay.EndGpu();
+        // A new apply invalidates any pending APPLIED-flash reset from the last one.
+        Interlocked.Increment(ref _applyFlashSeq);
+
+        // Capture every UI-bound input here; the driver writes below run off the UI thread.
+        var currentProfile = (PowerProfile)SettingsManager.Get("LastPowerMode", (int)PowerProfile.Performance);
+        var coreOffset = GpuCoreOffset;
+        var memoryOffset = GpuMemoryOffset;
+        var thermalEditable = GpuThermalEditable;
+        var thermalLimit = GpuThermalLimit;
+        var thermalMaximum = GpuThermalMaximum;
+        var clockEditable = GpuClockEditable;
+        var clockCap = GpuClockCap;
+        var clockMaximum = GpuClockMaximum;
+        var asleep = GpuPowerState.IsAsleep;
+
+        // Keep the overlay up until every write below has landed, then CommitGpu (not EndGpu,
+        // which would restore the pre-scene snapshot over the new values). Stamp SavedAt before
+        // and after so tray sync stands down while the keys are half-written.
+        SceneStore.TouchSavedAt();
         _isApplyingClocks = true;
         try
         {
-            var currentProfile = (PowerProfile)SettingsManager.Get("LastPowerMode", (int)PowerProfile.Performance);
-
-            _gpuManager.SaveCustomProfileOc(currentProfile, GpuCoreOffset, GpuMemoryOffset);
-
-            if (GpuPowerState.IsAsleep)
+            var outcome = await Task.Run(() =>
             {
-                if (GpuThermalEditable)
+                _gpuManager.SaveCustomProfileOc(currentProfile, coreOffset, memoryOffset);
+                SceneStore.TouchSavedAt();
+
+                if (asleep)
                 {
-                    var target = GpuThermalLimit >= GpuThermalMaximum ? 0 : GpuThermalLimit;
-                    GpuThermalTarget.SaveFor(currentProfile, target);
+                    if (thermalEditable)
+                    {
+                        var target = thermalLimit >= thermalMaximum ? 0 : thermalLimit;
+                        GpuThermalTarget.SaveFor(currentProfile, target);
+                        SceneStore.TouchSavedAt();
+                    }
+
+                    if (clockEditable)
+                    {
+                        var cap = clockCap >= clockMaximum ? 0 : clockCap;
+                        GpuClockLimit.SaveFor(currentProfile, cap);
+                        SceneStore.TouchSavedAt();
+                    }
+
+                    return (Asleep: true, Applied: new List<string>(), Refused: new List<string>());
                 }
 
-                if (GpuClockEditable)
+                var offsetsApplied = _gpuManager.TrySetClocks(coreOffset, memoryOffset, out var error, source);
+                var applied = new List<string>();
+                var refused = new List<string>();
+
+                if (offsetsApplied)
+                    applied.Add(Loc.F("{0} / {1} MHz offsets", FormatOffset(coreOffset), FormatOffset(memoryOffset)));
+                else if (_gpuManager.IsGpuSleeping)
+                    refused.Add(Loc.T("the GPU is asleep, so the offsets were saved but not written"));
+                else
+                    refused.Add(Loc.F("offsets ({0})", error));
+
+                if (thermalEditable)
                 {
-                    var cap = GpuClockCap >= GpuClockMaximum ? 0 : GpuClockCap;
-                    GpuClockLimit.SaveFor(currentProfile, cap);
+                    var target = thermalLimit >= thermalMaximum ? 0 : thermalLimit;
+                    var result = GpuThermalTarget.Apply(target == 0 ? null : target);
+                    if (result.Ok)
+                    {
+                        GpuThermalTarget.SaveFor(currentProfile, target);
+                        SceneStore.TouchSavedAt();
+                        applied.Add(target == 0 ? Loc.T("the driver's temperature") : TemperatureDisplay.Short(target));
+                    }
+                    else
+                    {
+                        refused.Add(Loc.F("thermal target ({0})", result.Message));
+                    }
                 }
 
-                ApplyBtnText = Loc.T("ERROR");
-                ApplyBtnColor = ThemeManager.DangerHex;
-                GpuClockStatusText =
-                    Loc.F("{0}: the GPU is asleep, so tuning was saved and will apply when it wakes.", Loc.T(currentProfile.ToString()));
-                Logger.Info($"GPU tuning: {GpuClockStatusText}");
+                if (clockEditable)
+                {
+                    var cap = clockCap >= clockMaximum ? 0 : clockCap;
+                    var result = GpuClockLimit.Apply(cap == 0 ? null : cap, coreOffset);
+                    if (result.Ok)
+                    {
+                        GpuClockLimit.SaveFor(currentProfile, cap);
+                        SceneStore.TouchSavedAt();
+                        applied.Add(cap == 0 ? Loc.T("no clock cap") : Loc.F("{0} MHz cap", cap));
+                    }
+                    else
+                    {
+                        refused.Add(Loc.F("clock cap ({0})", result.Message));
+                    }
+                }
+
+                return (Asleep: false, Applied: applied, Refused: refused);
+            });
+
+            await RunOnUiAsync(() =>
+            {
+                if (outcome.Asleep)
+                {
+                    ApplyBtnText = Loc.T("ERROR");
+                    ApplyBtnColor = ThemeManager.DangerHex;
+                    GpuClockStatusText =
+                        Loc.F("{0}: the GPU is asleep, so tuning was saved and will apply when it wakes.", Loc.T(currentProfile.ToString()));
+                    Logger.Info($"GPU tuning: {GpuClockStatusText}");
+                }
+                else
+                {
+                    var ok = outcome.Refused.Count == 0;
+                    ApplyBtnText = ok ? (source == "reset" ? Loc.T("RESET!") : Loc.T("APPLIED!")) : Loc.T("ERROR");
+                    ApplyBtnColor = ok ? ThemeManager.SuccessHex : ThemeManager.DangerHex;
+                    GpuClockStatusText = ok
+                        ? Loc.F("Applied {0} to {1}.", string.Join(", ", outcome.Applied), Loc.T(currentProfile.ToString()))
+                        : Loc.F("{0}: {1}.", Loc.T(currentProfile.ToString()), string.Join("; ", outcome.Refused));
+                    if (!ok) Logger.Warn($"GPU tuning: {GpuClockStatusText}");
+                }
 
                 GpuTuningApplied?.Invoke();
+            });
 
+            // The hardware writes are done: release the busy gate now, not after the 2 s flash,
+            // so a Reset pressed during the flash is not swallowed.
+            SceneTuningOverlay.CommitGpu();
+            SceneStore.TouchSavedAt();
+            _isApplyingClocks = false;
+
+            var flashSeq = Interlocked.Increment(ref _applyFlashSeq);
+            _ = Task.Run(async () =>
+            {
                 await Task.Delay(2000);
-                ApplyBtnText = Loc.T("APPLY");
-                ApplyBtnColor = ThemeManager.AccentDeepHex;
-                return;
-            }
-
-            var offsetsApplied = _gpuManager.TrySetClocks(
-                GpuCoreOffset, GpuMemoryOffset, out var error, source);
-
-            var applied = new List<string>();
-            var refused = new List<string>();
-
-            if (offsetsApplied)
-                applied.Add(Loc.F("{0} / {1} MHz offsets", FormatOffset(GpuCoreOffset), FormatOffset(GpuMemoryOffset)));
-            else if (_gpuManager.IsGpuSleeping)
-                refused.Add(Loc.T("the GPU is asleep, so the offsets were saved but not written"));
-            else
-                refused.Add(Loc.F("offsets ({0})", error));
-
-            if (GpuThermalEditable)
-            {
-                var target = GpuThermalLimit >= GpuThermalMaximum ? 0 : GpuThermalLimit;
-                var result = GpuThermalTarget.Apply(target == 0 ? null : target);
-                if (result.Ok)
+                await RunOnUiAsync(() =>
                 {
-                    GpuThermalTarget.SaveFor(currentProfile, target);
-                    applied.Add(target == 0 ? Loc.T("the driver's temperature") : TemperatureDisplay.Short(target));
-                }
-                else
-                {
-                    refused.Add(Loc.F("thermal target ({0})", result.Message));
-                }
-            }
-
-            if (GpuClockEditable)
-            {
-                var cap = GpuClockCap >= GpuClockMaximum ? 0 : GpuClockCap;
-                var result = GpuClockLimit.Apply(cap == 0 ? null : cap, GpuCoreOffset);
-                if (result.Ok)
-                {
-                    GpuClockLimit.SaveFor(currentProfile, cap);
-                    applied.Add(cap == 0 ? Loc.T("no clock cap") : Loc.F("{0} MHz cap", cap));
-                }
-                else
-                {
-                    refused.Add(Loc.F("clock cap ({0})", result.Message));
-                }
-            }
-
-            var ok = refused.Count == 0;
-
-            ApplyBtnText = ok ? (source == "reset" ? Loc.T("RESET!") : Loc.T("APPLIED!")) : Loc.T("ERROR");
-            ApplyBtnColor = ok ? ThemeManager.SuccessHex : ThemeManager.DangerHex;
-
-            GpuClockStatusText = ok
-                ? Loc.F("Applied {0} to {1}.", string.Join(", ", applied), Loc.T(currentProfile.ToString()))
-                : Loc.F("{0}: {1}.", Loc.T(currentProfile.ToString()), string.Join("; ", refused));
-
-            if (!ok) Logger.Warn($"GPU tuning: {GpuClockStatusText}");
-
-            GpuTuningApplied?.Invoke();
-
-            await Task.Delay(2000);
-            ApplyBtnText = Loc.T("APPLY");
-            ApplyBtnColor = ThemeManager.AccentDeepHex;
+                    if (flashSeq != Volatile.Read(ref _applyFlashSeq)) return;
+                    ApplyBtnText = Loc.T("APPLY");
+                    ApplyBtnColor = ThemeManager.AccentDeepHex;
+                });
+            });
         }
         catch (Exception ex)
         {
@@ -1106,7 +1214,12 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            _isApplyingClocks = false;
+            if (_isApplyingClocks)
+            {
+                SceneTuningOverlay.CommitGpu();
+                SceneStore.TouchSavedAt();
+                _isApplyingClocks = false;
+            }
         }
     }
 
@@ -1199,6 +1312,7 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
             OnPropertyChanged();
             OnPropertyChanged(nameof(GpuCoreOffsetMinimum));
             OnPropertyChanged(nameof(GpuMemoryOffsetMinimum));
+            RefreshSavedGpuTuningText();
         }
     }
 
@@ -1262,6 +1376,9 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(GpuThermalLimitText));
         OnPropertyChanged(nameof(GpuThermalMinimumText));
         OnPropertyChanged(nameof(GpuThermalMaximumText));
+        OnPropertyChanged(nameof(GpuThermalTargetDisplayText));
+        RefreshSavedGpuTuningText();
+        UpdateGpuLimitSummary();
     }
 
     public bool GpuThermalEditable =>
@@ -1358,23 +1475,31 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         ManageGpuClocks && GpuAwake && GpuClockMaximum > GpuClockMinimum;
 
     /// <summary>Reads a typed clock cap; zero means "no cap" because that is what the driver stores.</summary>
-    private bool TryParseClockLimit(string? text, out int cap)
+    private bool TryParseClockLimit(string? text, out int cap) =>
+        TryParseClockLimitText(text, GpuClockMinimum, GpuClockMaximum, out cap);
+
+    /// <summary>
+    /// Pure parser behind <see cref="GpuClockLimitText"/>: accepts a frequency, or "no cap" in
+    /// English or the current language (<see cref="Loc.T"/> of "No cap") plus none/off/max.
+    /// </summary>
+    internal static bool TryParseClockLimitText(string? text, int minimum, int maximum, out int cap)
     {
         cap = 0;
-        if (GpuClockMaximum <= 0 || string.IsNullOrWhiteSpace(text)) return false;
+        if (maximum <= 0 || string.IsNullOrWhiteSpace(text)) return false;
 
         var trimmed = text.Trim();
         if (trimmed.EndsWith("MHz", StringComparison.OrdinalIgnoreCase)) trimmed = trimmed[..^3].Trim();
         if (trimmed.StartsWith("+", StringComparison.Ordinal)) trimmed = trimmed[1..];
         if (trimmed.Length == 0) return false;
 
-        if (trimmed.Equals("no cap", StringComparison.OrdinalIgnoreCase)
+        if (trimmed.Equals(Loc.T("No cap"), StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("no cap", StringComparison.OrdinalIgnoreCase)
             || trimmed.Equals("nocap", StringComparison.OrdinalIgnoreCase)
             || trimmed.Equals("none", StringComparison.OrdinalIgnoreCase)
             || trimmed.Equals("off", StringComparison.OrdinalIgnoreCase)
             || trimmed.Equals("max", StringComparison.OrdinalIgnoreCase))
         {
-            cap = GpuClockMaximum;
+            cap = maximum;
             return true;
         }
 
@@ -1382,8 +1507,8 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
             return false;
 
         cap = parsed <= 0
-            ? GpuClockMaximum
-            : Math.Clamp(parsed, GpuClockMinimum, GpuClockMaximum);
+            ? maximum
+            : Math.Clamp(parsed, minimum, maximum);
         return true;
     }
     private static string FormatOffset(int value) => NvidiaGpuManager.FormatOffset(value);
@@ -1460,6 +1585,7 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                 _manageGpuClocks = true;
                 GpuClockStatusText = Loc.T("Nitrous manages GPU clocks. Applying the active profile offsets...");
                 OnPropertyChanged(nameof(ManageGpuClocks));
+                OnPropertyChanged(nameof(GpuAsleepSavedNoticeText));
                 OnPropertyChanged(nameof(GpuOffsetsEditable));
                 OnPropertyChanged(nameof(GpuThermalEditable));
                 OnPropertyChanged(nameof(GpuClockEditable));
@@ -1493,6 +1619,7 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
             SettingsManager.Save(NvidiaGpuManager.ManageGpuClocksKey, 0);
             _manageGpuClocks = false;
             OnPropertyChanged(nameof(ManageGpuClocks));
+            OnPropertyChanged(nameof(GpuAsleepSavedNoticeText));
             OnPropertyChanged(nameof(GpuOffsetsEditable));
             OnPropertyChanged(nameof(GpuThermalEditable));
             OnPropertyChanged(nameof(GpuClockEditable));
@@ -1557,7 +1684,15 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
 
     /// <summary>True when the firmware refuses Acer mode writes and modes only switch Nitrous settings.</summary>
     private bool _powerModesConfigurationOnly;
-    public bool PowerModesConfigurationOnly { get => _powerModesConfigurationOnly; set => SetProperty(ref _powerModesConfigurationOnly, value); }
+    public bool PowerModesConfigurationOnly
+    {
+        get => _powerModesConfigurationOnly;
+        set
+        {
+            if (!SetProperty(ref _powerModesConfigurationOnly, value)) return;
+            OnPropertyChanged(nameof(ActiveProfileHexText));
+        }
+    }
     public string PowerModeConfigurationNotice => Loc.T("This firmware does not expose Acer power modes; these modes change Nitrous settings only.");
 
     // What the current power source allows. The pills follow these, not just firmware support.
@@ -1606,6 +1741,18 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
     private bool _whisperModeActive;
     public bool WhisperModeActive { get => _whisperModeActive; set => SetProperty(ref _whisperModeActive, value); }
 
+    private int _powerSwitchInFlight;
+    private int _powerSwitchSeq;
+    public bool IsPowerModeSwitching => _powerSwitchInFlight > 0;
+    internal event Action? PowerModeSwitchCompleted;
+
+    internal static PowerProfile ResolveSyncedPowerProfile(
+        PowerProfile savedMode, PowerProfile activeMode, bool isSwitching) =>
+        isSwitching ? activeMode : savedMode;
+
+    internal PowerProfile ResolveSyncedPowerProfile(PowerProfile savedMode) =>
+        ResolveSyncedPowerProfile(savedMode, ActivePowerProfile, IsPowerModeSwitching);
+
     private PowerProfile _activePowerProfile;
     public PowerProfile ActivePowerProfile
     {
@@ -1616,11 +1763,19 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(FansLocked));
             OnPropertyChanged(nameof(FansUnlocked));
             OnPropertyChanged(nameof(IsManualSliderEnabled));
+            OnPropertyChanged(nameof(IsCurveModeEnabled));
             OnPropertyChanged(nameof(CustomFanOpacity));
             OnPropertyChanged(nameof(ActivePowerProfileText));
+            OnPropertyChanged(nameof(ActiveProfileHexText));
+            if (FansLocked) _fanDebouncer.Cancel();
+            RefreshSavedGpuTuningText();
         }
     }
     public string ActivePowerProfileText => Loc.T(ActivePowerProfile.ToString());
+    // On EC HID / configuration-only paths the WMI profile byte means nothing, so the status
+    // bar shows no code there; elsewhere it shows the localized profile name, never raw hex.
+    public string ActiveProfileHexText =>
+        PowerModesConfigurationOnly ? string.Empty : Loc.T(ActivePowerProfile.ToString());
 
     /// <summary>Eco keeps the fans on Auto, so the manual fan controls stand down.</summary>
     public bool FansLocked => AcerWmiManager.FansLockedForMode(ActivePowerProfile);
@@ -1640,13 +1795,16 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
     private bool _isCurveModeEnabled;
     public bool IsCurveModeEnabled
     {
-        get => _isCurveModeEnabled;
+        // Curve only runs in Custom with the fans unlocked; elsewhere it stands down
+        // without forgetting the toggle the user set.
+        get => _isCurveModeEnabled && !FansLocked && IsCustomFanEnabled;
         set
         {
             if (SetProperty(ref _isCurveModeEnabled, value))
             {
                 SettingsManager.Save("IsCurveModeEnabled", value ? 1 : 0);
                 OnPropertyChanged(nameof(IsManualSliderEnabled));
+                if (value) _fanDebouncer.Cancel();
 
                 // Leaving curve mode should immediately hand control back to the manual sliders.
                 if (!value && IsCustomFanEnabled)
@@ -1663,6 +1821,10 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         {
             if (!SetProperty(ref _manageCpuPower, value)) return;
             OnPropertyChanged(nameof(IsBoostEditable));
+
+            // Every toggle supersedes a queued ON write: the background task re-checks this
+            // sequence (and the toggle itself) before touching the hardware.
+            var seq = Interlocked.Increment(ref _manageCpuPowerSeq);
 
             SettingsManager.Save("ManageCpuPower", value ? 1 : 0);
             var isOnline = System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus ==
@@ -1697,22 +1859,33 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
 
             _ = Task.Run(async () =>
             {
+                await _manageCpuPowerGate.WaitAsync();
                 try
                 {
-                    await CpuPowerManager.ApplyProfileLimitsAsync(ActivePowerProfile, isOnline);
-                }
-                catch (Exception ex)
-                {
-                    Logger.Warn("CPU power: toggle failed.", ex);
-                }
-            });
+                    // ON->OFF race: a toggle-off since this queued (or while it was gated)
+                    // must not let the cap be applied or reasserted after the OFF restore.
+                    if (seq != Volatile.Read(ref _manageCpuPowerSeq) || !ManageCpuPower) return;
 
-            // Turning the domain back on re-applies the cap saved for the tuning profile; the profile
-            // apply above may have restored the mode's own request first.
-            _ = Task.Run(() =>
-            {
-                try { CpuPowerCap.Reassert(ActivePowerProfile, CpuPowerCap.TuningProfile(), modeChanged: true); }
-                catch (Exception ex) { Logger.Warn("CPU power: re-applying the saved CPU cap failed.", ex); }
+                    try
+                    {
+                        await CpuPowerManager.ApplyProfileLimitsAsync(ActivePowerProfile, isOnline);
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Warn("CPU power: toggle failed.", ex);
+                    }
+
+                    if (seq != Volatile.Read(ref _manageCpuPowerSeq) || !ManageCpuPower) return;
+
+                    // Turning the domain back on re-applies the cap saved for the tuning profile;
+                    // the profile apply above may have restored the mode's own request first.
+                    try { CpuPowerCap.Reassert(ActivePowerProfile, CpuPowerCap.TuningProfile(), modeChanged: true); }
+                    catch (Exception ex) { Logger.Warn("CPU power: re-applying the saved CPU cap failed.", ex); }
+                }
+                finally
+                {
+                    _manageCpuPowerGate.Release();
+                }
             });
         }
     }
@@ -1804,7 +1977,8 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         if (_gpuFanSpeed != savedGpu) SettingsManager.Save("CustomFanSpeedGpu", _gpuFanSpeed);
 
         _isUnifiedFans = SettingsManager.Get("UnifiedFans", 1) == 1;
-        _fanRampDown = SettingsManager.Get("FanRampDown", FanRamp.Balanced);
+        _fanRampDown = FanRamp.Options.Contains(SettingsManager.Get("FanRampDown", FanRamp.Balanced))
+            ? SettingsManager.Get("FanRampDown", FanRamp.Balanced) : FanRamp.Balanced;
         if (Array.IndexOf(FanRamp.Options, _fanRampDown) < 0) _fanRampDown = FanRamp.Balanced;
         _isCurveModeEnabled = SettingsManager.Get("IsCurveModeEnabled", 0) == 1;
         _manageCpuPower = SettingsManager.Get("ManageCpuPower", 0) == 1;
@@ -1822,9 +1996,8 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         // starts writing clocks on a machine that has been tuned by another tool.
         _manageGpuClocks = NvidiaGpuManager.IsClockManagementEnabled();
         _gpuClockStatusText = _manageGpuClocks
-            ? "Nitrous manages GPU clocks and the thermal limit. Per-profile values apply at startup, profile switches, AC/DC, resume, and the 30-second watchdog."
-            : "Nitrous is not managing GPU clocks. Offsets below are read from the driver and are never written. " +
-              "Enable the switch to apply per-profile core offsets, memory offsets and the thermal limit.";
+            ? Loc.T("Nitrous manages GPU clocks and the thermal limit. Per-profile values apply at startup, profile switches, AC/DC, resume, and the 30-second watchdog.")
+            : Loc.T("Nitrous is not managing GPU clocks. Offsets below are read from the driver and are never written. Enable the switch to apply per-profile core offsets, memory offsets and the thermal limit.");
 
         _deepGpuTelemetry = SettingsManager.Get("DeepGpuTelemetry", 1) == 1;
         if (!_deepGpuTelemetry) ClearDeepTelemetryUI();
@@ -1841,6 +2014,8 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
 
         // Initialize settings state.
         _chargeLimit = SettingsManager.Get("ChargeLimit", 0) == 1;
+        _chargeOnceActive = ChargeOnce.IsActive;
+        _chargeOnceStatus = _chargeOnceActive ? Loc.T("Charging once to 100% — the 80% limit returns automatically.") : "";
         _autoSwitch = SettingsManager.Get("AutoSwitch", 0) == 1;
         _refreshAutoSwitch = SettingsManager.Get("RefreshAutoSwitch", 0) == 1;
 
@@ -1879,9 +2054,6 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                 _runOnStartup = isTaskEnabled;
                 OnPropertyChanged(nameof(RunOnStartup));
 
-                _adminOnce = ElevationManager.OnceEnabled;
-                OnPropertyChanged(nameof(AdminOnce));
-
                 // Never overwrite the user's saved offsets with 0 just because the GPU was asleep.
                 if (hasClocks)
                 {
@@ -1911,19 +2083,36 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                 // The source rules come first: an unlisted mode becomes Balanced on this source.
                 mode = AcerWmiManager.ClampModeForSource(mode, isOnline);
                 var previous = ActivePowerProfile;
-                ActivePowerProfile = mode;
-
-                // The firmware keeps its own mode when it refuses the write, so the saved one and
-                // the header both have to go back to what was actually in force.
-                if (!await AcerWmiManager.SetPowerModeAsync(mode))
+                var seq = ++_powerSwitchSeq;
+                _powerSwitchInFlight++;
+                var switched = false;
+                try
                 {
-                    Logger.Warn($"Power: {mode} was refused; the firmware kept its mode.");
-                    ActivePowerProfile = previous;
-                    return;
+                    ActivePowerProfile = mode;
+
+                    // The firmware keeps its own mode when it refuses the write, so the saved one and
+                    // the header both have to go back to what was actually in force.
+                    if (!await AcerWmiManager.SetPowerModeAsync(mode))
+                    {
+                        Logger.Warn($"Power: {mode} was refused; the firmware kept its mode.");
+                        if (seq == _powerSwitchSeq) ActivePowerProfile = previous;
+                        return;
+                    }
+
+                    // A newer click superseded this switch before the firmware call finished.
+                    if (seq != _powerSwitchSeq) return;
+
+                    SettingsManager.Save("LastPowerMode", (int)mode);
+                    SettingsManager.Save(isOnline ? "LastAcPowerMode" : "LastDcPowerMode", (int)mode);
+                    switched = true;
+                }
+                finally
+                {
+                    _powerSwitchInFlight--;
+                    if (_powerSwitchInFlight == 0) PowerModeSwitchCompleted?.Invoke();
                 }
 
-                SettingsManager.Save("LastPowerMode", (int)mode);
-                SettingsManager.Save(isOnline ? "LastAcPowerMode" : "LastDcPowerMode", (int)mode);
+                if (!switched) return;
 
                 // Eco keeps the fans on Auto, as Acer's software does.
                 if (AcerWmiManager.FansLockedForMode(mode))
@@ -1967,7 +2156,8 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                 if (!Enum.TryParse(param?.ToString(), out FanProfile mode)) return;
                 if (FansLocked && mode != FanProfile.Auto) return;
 
-                await ApplyFanModeAsync(mode);
+                var seq = ++_fanSwitchSeq;
+                await ApplyFanModeAsync(mode, seq);
             }
             catch (Exception ex)
             {
@@ -1986,6 +2176,10 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
 
         ResetGpuClocksCommand = new RelayCommand(async _ =>
         {
+            // Never zero the sliders while an apply is writing: the in-flight apply captured
+            // its inputs already, so resetting now would stage values nothing applies.
+            if (_isApplyingClocks) return;
+
             // All four go back to neutral: stock offsets, the driver's own temperature, no clock cap.
             GpuCoreOffset = 0;
             GpuMemoryOffset = 0;
@@ -2065,7 +2259,9 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         get => _fanRampDown;
         set
         {
-            if (string.IsNullOrWhiteSpace(value)) return;
+            // Stored values are canonical (Off/Gentle/Balanced/Fast); anything else - e.g. a
+            // localized label saved before Tag binding - falls back to Balanced.
+            if (!FanRamp.Options.Contains(value)) value = FanRamp.Balanced;
             if (SetProperty(ref _fanRampDown, value))
                 SettingsManager.Save("FanRampDown", value);
         }
@@ -2078,30 +2274,47 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         set
         {
             if (!SetProperty(ref _isCustomFanEnabled, value)) return;
+            if (!value) _fanDebouncer.Cancel();
 
             OnPropertyChanged(nameof(CustomFanOpacity));
             OnPropertyChanged(nameof(IsManualSliderEnabled));
+            OnPropertyChanged(nameof(IsCurveModeEnabled));
         }
     }
 
     public double CustomFanOpacity => FansLocked ? 0.35 : IsCustomFanEnabled ? 1.0 : 0.4;
 
     /// <summary>One fan write path for the buttons and for Quiet/Eco forcing Auto.</summary>
-    private async Task ApplyFanModeAsync(FanProfile mode)
+    private async Task ApplyFanModeAsync(FanProfile mode, int seq = 0)
     {
-        IsCustomFanEnabled = mode == FanProfile.Medium;
+        // Serialized like SetPower's sequencing: rapid clicks queue behind the gate and a
+        // click superseded while queued drops out instead of writing out of order.
+        if (seq != 0 && seq != Volatile.Read(ref _fanSwitchSeq)) return;
 
-        // Persist the choice before the WMI calls: the dashboard is a separate process
-        // and may be closed while the async hardware write is still in flight.
-        SettingsManager.Save("LastFanMode", mode.ToString());
-        var isOnline = System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus ==
-                       System.Windows.Forms.PowerLineStatus.Online;
-        SettingsManager.Save(isOnline ? "LastAcFanMode" : "LastDcFanMode", mode.ToString());
+        await _fanModeGate.WaitAsync();
+        try
+        {
+            if (seq != 0 && seq != Volatile.Read(ref _fanSwitchSeq)) return;
 
-        if (mode == FanProfile.Medium)
-            await AcerWmiManager.SetCustomFansAsync(CpuFanSpeed, GpuFanSpeed);
-        else
-            await AcerWmiManager.SetFansAsync(mode);
+            if (mode != FanProfile.Medium) _fanDebouncer.Cancel();
+            IsCustomFanEnabled = mode == FanProfile.Medium;
+
+            // Persist the choice before the WMI calls: the dashboard is a separate process
+            // and may be closed while the async hardware write is still in flight.
+            SettingsManager.Save("LastFanMode", mode.ToString());
+            var isOnline = System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus ==
+                           System.Windows.Forms.PowerLineStatus.Online;
+            SettingsManager.Save(isOnline ? "LastAcFanMode" : "LastDcFanMode", mode.ToString());
+
+            if (mode == FanProfile.Medium)
+                await AcerWmiManager.SetCustomFansAsync(CpuFanSpeed, GpuFanSpeed);
+            else
+                await AcerWmiManager.SetFansAsync(mode);
+        }
+        finally
+        {
+            _fanModeGate.Release();
+        }
     }
 
     private void TriggerFanSave()
@@ -2110,6 +2323,8 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
 
         _fanDebouncer.Debounce(250, () =>
         {
+            // Re-check at fire time: the mode may have left Custom while this was pending.
+            if (!IsCustomFanEnabled || FansLocked || IsCurveModeEnabled) return;
             var cpu = FanSafety.Clamp(CpuFanSpeed);
             var gpu = FanSafety.Clamp(GpuFanSpeed);
             SettingsManager.Save("CustomFanSpeedCpu", cpu);
@@ -2141,24 +2356,59 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _batteryHealthShort, value);
     }
 
+    private double _batteryHealthPercent;
+    public double BatteryHealthPercent
+    {
+        get => _batteryHealthPercent;
+        private set => SetProperty(ref _batteryHealthPercent, value);
+    }
+
+    private string _batteryHealthPercentText = "—";
+    public string BatteryHealthPercentText
+    {
+        get => _batteryHealthPercentText;
+        private set => SetProperty(ref _batteryHealthPercentText, value);
+    }
+
+    private string _batteryCapacityText = "";
+    public string BatteryCapacityText
+    {
+        get => _batteryCapacityText;
+        private set => SetProperty(ref _batteryCapacityText, value);
+    }
+
+    private string _batteryCyclesText = "";
+    public string BatteryCyclesText
+    {
+        get => _batteryCyclesText;
+        private set => SetProperty(ref _batteryCyclesText, value);
+    }
+
     /// <summary>Read once on open: design and full-charge capacity do not change while running.</summary>
     public async Task LoadBatteryHealthAsync()
     {
         var health = await Task.Run(SystemInfoManager.GetBatteryHealth);
         if (health is null) return;
 
-        var detail = $"{health.Percent}% \u00b7 " +
-                     $"{health.FullChargeCapacityMwh / 1000.0:0.0} Wh of " +
-                     $"{health.DesignCapacityMwh / 1000.0:0.0} Wh when new" +
+        var detail = Loc.F("{0}% · {1:0.0} Wh of {2:0.0} Wh when new",
+                           health.Percent, health.FullChargeCapacityMwh / 1000.0, health.DesignCapacityMwh / 1000.0) +
                      (health.CycleCount is { } cycles ? Loc.F(" · {0} cycles", cycles) : "");
 
         var brief = $"{health.Percent}%" +
                     (health.CycleCount is { } count ? Loc.F(" · {0} cycles", count) : "");
 
+        var capacity = $"{health.FullChargeCapacityMwh / 1000.0:0.0} / {health.DesignCapacityMwh / 1000.0:0.0} Wh" +
+                       (health.CycleCount is { } capCycles ? Loc.F(" · {0} cycles", capCycles) : "");
+        var cyclesOnly = health.CycleCount is { } c ? Loc.F("{0} cycles", c) : "";
+
         await RunOnUiAsync(() =>
         {
             BatteryHealthDetail = detail;
             BatteryHealthShort = brief;
+            BatteryHealthPercent = Math.Clamp(health.Percent, 0, 100);
+            BatteryHealthPercentText = $"{health.Percent}%";
+            BatteryCapacityText = capacity;
+            BatteryCyclesText = cyclesOnly;
             BatteryHealthAvailable = true;
         });
     }
@@ -2172,6 +2422,12 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
             if (!SetProperty(ref _chargeLimit, value)) return;
 
             SettingsManager.Save("ChargeLimit", value ? 1 : 0);
+            if (!value)
+            {
+                ChargeOnce.ClearActive("80% limit turned off");
+                ChargeOnceActive = false;
+                ChargeOnceStatus = "";
+            }
             _ = ApplyChargeLimitAsync(value);
         }
     }
@@ -2183,6 +2439,94 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _chargeLimitStatus, value);
     }
 
+    private bool _chargeOnceActive;
+    public bool ChargeOnceActive
+    {
+        get => _chargeOnceActive;
+        private set
+        {
+            if (!SetProperty(ref _chargeOnceActive, value)) return;
+            OnPropertyChanged(nameof(ChargeOnceButtonText));
+            OnPropertyChanged(nameof(ChargeOnceToolTip));
+        }
+    }
+
+    public string ChargeOnceButtonText => ChargeOnceActive ? Loc.T("Cancel") : Loc.T("Charge to 100% once");
+    public string ChargeOnceToolTip => ChargeOnceActive ? Loc.T("Cancel the one-time charge and turn the 80% charge limit back on.") : Loc.T("Temporarily charges to 100%, then automatically turns the 80% charge limit back on.");
+
+    private string _chargeOnceStatus = "";
+    public string ChargeOnceStatus
+    {
+        get => _chargeOnceStatus;
+        private set => SetProperty(ref _chargeOnceStatus, value);
+    }
+
+    public async Task StartChargeOnceAsync()
+    {
+        ChargeOnceStatus = "";
+        var result = await ChargeOnce.StartAsync();
+        switch (result)
+        {
+            case ChargeOnce.StartResult.Started:
+            case ChargeOnce.StartResult.AlreadyActive:
+                ChargeOnceActive = true;
+                ChargeOnceStatus = Loc.T("Charging once to 100% — the 80% limit returns automatically.");
+                break;
+            case ChargeOnce.StartResult.NotOnAc:
+                ChargeOnceStatus = Loc.T("Connect the charger to charge to 100%.");
+                break;
+            case ChargeOnce.StartResult.AlreadyFull:
+                ChargeOnceStatus = Loc.T("The battery is already full.");
+                break;
+            case ChargeOnce.StartResult.CalibrationActive:
+                ChargeOnceStatus = Loc.T("Battery calibration is running. The one-time charge is unavailable until it finishes.");
+                break;
+            case ChargeOnce.StartResult.BatteryUnavailable:
+                ChargeOnceStatus = Loc.T("Could not read the battery status.");
+                break;
+            case ChargeOnce.StartResult.FirmwareRefused:
+                ChargeOnceStatus = Loc.T("The firmware refused the change; the limit may still be in force.");
+                break;
+            case ChargeOnce.StartResult.LimitOff:
+                ChargeOnceStatus = "";
+                break;
+        }
+    }
+
+    public async Task CancelChargeOnceAsync()
+    {
+        var ok = await ChargeOnce.CancelAsync();
+        ChargeOnceActive = ChargeOnce.IsActive;
+        ChargeOnceStatus = ok ? "" : Loc.T("The firmware refused the change; the limit may still be in force.");
+    }
+
+    public Task ToggleChargeOnceAsync() => ChargeOnceActive ? CancelChargeOnceAsync() : StartChargeOnceAsync();
+
+    public void SyncChargeOnceFromSettings()
+    {
+        var active = ChargeOnce.IsActive;
+        if (active == _chargeOnceActive)
+        {
+            if (active && string.IsNullOrEmpty(_chargeOnceStatus))
+                ChargeOnceStatus = Loc.T("Charging once to 100% — the 80% limit returns automatically.");
+            return;
+        }
+        var wasActive = _chargeOnceActive;
+        ChargeOnceActive = active;
+        if (!active && wasActive)
+        {
+            var state = ChargeOnce.ReadBatteryState();
+            if (state is { Percent: >= 100 } && SettingsManager.Get("ChargeLimit", 0) == 1)
+                ChargeOnceStatus = Loc.T("Battery reached 100%; the 80% limit is back on.");
+            else if (SettingsManager.Get("ChargeLimit", 0) != 1)
+                ChargeOnceStatus = "";
+        }
+        else if (active)
+        {
+            ChargeOnceStatus = Loc.T("Charging once to 100% — the 80% limit returns automatically.");
+        }
+    }
+
     /// <summary>
     /// The EC has no charge-limit readback, so the only honest signal is whether the write was
     /// accepted. The setting stays where the user put it - the tray re-asserts it on the next power
@@ -2190,12 +2534,28 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
     /// </summary>
     private async Task ApplyChargeLimitAsync(bool enable)
     {
-        var ok = await AcerWmiManager.SetChargeLimitAsync(enable);
-        ChargeLimitStatus = ok
-            ? ""
-            : enable
-                ? "The firmware refused the limit. Connect the charger with the battery below 80%, then try again."
-                : "The firmware refused the change; the limit may still be in force.";
+        var seq = Interlocked.Increment(ref _chargeLimitSeq);
+
+        await _chargeLimitGate.WaitAsync();
+        try
+        {
+            if (seq != Volatile.Read(ref _chargeLimitSeq)) return;
+
+            var ok = await AcerWmiManager.SetChargeLimitAsync(enable);
+
+            // A rapid re-toggle superseded this write while it was in flight; drop its status.
+            if (seq != Volatile.Read(ref _chargeLimitSeq)) return;
+
+            ChargeLimitStatus = ok
+                ? ""
+                : enable
+                    ? Loc.T("The firmware refused the limit. Connect the charger with the battery below 80%, then try again.")
+                    : Loc.T("The firmware refused the change; the limit may still be in force.");
+        }
+        finally
+        {
+            _chargeLimitGate.Release();
+        }
     }
 
     private bool _autoSwitch;
@@ -2323,32 +2683,6 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         }
     }
 
-    private bool _adminOnce;
-    /// <summary>"Admin once": asks the UAC approval one time, then starts elevated through a task.</summary>
-    public bool AdminOnce
-    {
-        get => _adminOnce;
-        set
-        {
-            if (!SetProperty(ref _adminOnce, value)) return;
-
-            var exe = System.Windows.Forms.Application.ExecutablePath;
-            var ok = value ? ElevationManager.EnsureTask(exe) : ElevationManager.DeleteTask();
-            if (ok)
-            {
-                ElevationManager.OnceEnabled = value;
-                return;
-            }
-
-            // Revert without re-entering the setter.
-            _adminOnce = !value;
-            OnPropertyChanged(nameof(AdminOnce));
-            MessageBox.Show(
-                Loc.F("Could not {0} the admin task. See the Nitrous log for details.", value ? Loc.T("enable") : Loc.T("disable")),
-                "Nitrous", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
-
     // --- COMMANDS ---
     public ICommand SetPowerCommand { get; }
     public ICommand SetFanCommand { get; }
@@ -2423,6 +2757,9 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         if (!active) _cpuPowerSampler.Reset();
     }
 
+    /// <summary>Drops the RAPL baseline/unavailable latch after suspend/resume so the next tick re-primes.</summary>
+    public void ResetCpuPowerSampler() => _cpuPowerSampler.Reset();
+
     public void StopTelemetryPolling()
     {
         try { _pollingCts?.Cancel(); } catch { }
@@ -2435,6 +2772,9 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
     {
         return _gpuManager.GetDiagnosticsSnapshotAsync(cancellationToken);
     }
+
+    /// <summary>Re-reads the Windows boost modes; the SILICON page calls this when shown.</summary>
+    public Task RefreshBoostModesAsync() => LoadBoostModesAsync();
 
     private async Task LoadBoostModesAsync()
     {
@@ -2467,7 +2807,7 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                 if (snapshot.Error == null && snapshot.SchemeGuid != null)
                 {
                     var scene = SceneStore.Load().FirstOrDefault(candidate => candidate.Id == SceneStore.ActiveId);
-                    var sceneBoost = scene is { SetCpu: true, CpuBoost: >= 0 } ? scene : null;
+                    var sceneBoost = ManageCpuPower && scene is { SetCpu: true, CpuBoost: >= 0 } ? scene : null;
                     string? warning = null;
 
                     if (sceneBoost is not null)
@@ -2517,6 +2857,9 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
             var ac = await CpuPowerManager.ApplyBoostModeAsync(isOnline: true, value);
             var dc = await CpuPowerManager.ApplyBoostModeAsync(isOnline: false, value);
 
+            if (ac.Success || dc.Success)
+                SceneTuningOverlay.CommitBoost();
+
             if (!ac.Success || !dc.Success)
                 await LoadBoostModesAsync();
 
@@ -2557,6 +2900,8 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                 BoostWarning = false;
             });
             var result = await CpuPowerManager.RestoreBoostOriginalAsync();
+            if (result.Success)
+                SceneTuningOverlay.CommitBoost();
             await LoadBoostModesAsync();
             await RunOnUiAsync(() =>
             {
@@ -2860,9 +3205,12 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         SetGpuOffsets(
             SettingsManager.Get($"GpuCore_{profile}", 0),
             SettingsManager.Get($"GpuMemory_{profile}", 0));
+        RefreshSavedGpuTuningText();
 
-        GpuClockStatusText =
-            Loc.T("The GPU is asleep (D3). Tuning is read-only until it wakes; the saved values apply then.");
+        GpuClockStatusText = ManageGpuClocks
+            ? Loc.T("The GPU is asleep (D3). Tuning is read-only until it wakes; the saved values apply then.")
+            : Loc.T("GPU clock management is off. Nitrous will not write GPU clocks. Current offsets are left as they are.");
+        OnPropertyChanged(nameof(GpuAsleepSavedNoticeText));
     }
     private bool ConfirmEnableGpuClockManagement()
     {
@@ -3536,7 +3884,7 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                         double cpuPower = 0;
                         if (DeepCpuTelemetry && _cpuTelemetryActive)
                         {
-                            if (CpuClock.TryRead(out var cpuMhz))
+                            if (_cpuClock.TryRead(out var cpuMhz))
                                 cpuClock = (int)Math.Round(cpuMhz);
                             if (_cpuPowerSampler.TrySample(out var watts))
                                 cpuPower = watts;
@@ -3591,16 +3939,19 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                             }
                             else if (++_deepTelemetryFailures >= 3)
                             {
-                                // The device is powered but NVML returned nothing this time (for
-                                // example after a resume). Keep the setting on and keep polling:
-                                // turning telemetry off here left the GPU page empty until the
-                                // user re-enabled it by hand.
+                                // The device is powered but NVML still returns nothing (for
+                                // example a driver whose power sensors stopped working after a
+                                // resume). Stop polling and say so.
                                 _deepTelemetryFailures = 0;
-                                if (!_nvmlEmptyWarned)
+                                _ = RunOnUiAsync(() =>
                                 {
-                                    _nvmlEmptyWarned = true;
-                                    Logger.Info("GPU telemetry: dGPU is awake but NVML returned no data; keeping telemetry on.");
-                                }
+                                    if (!DeepGpuTelemetry) return;
+
+                                    DeepGpuTelemetry = false;
+                                    GpuClockStatusText =
+                                        Loc.T("The GPU is powered but NVML stopped returning data. Deep GPU Telemetry was turned off automatically.");
+                                    Logger.Info("GPU telemetry: dGPU is awake but NVML returned no data; telemetry turned off automatically.");
+                                });
                             }
                         }
                         else
@@ -3637,13 +3988,15 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
 
                             UpdateHistoryChart();
 
-                            if (DeepCpuTelemetry && _cpuTelemetryActive && !CpuClock.Supported)
+                            if (DeepCpuTelemetry && _cpuTelemetryActive && !_cpuClock.Supported)
                                 SetCpuClockNotice(Loc.T("Windows is not reporting an effective clock on this machine."));
 
                             GpuAsleep = gpuAsleep;
                             GpuStateText = smi is { HasData: true } state
                                 ? Loc.F("{0} · awake", state.PState)
-                                : gpuAsleep ? Loc.T("Asleep · D3") : Loc.T("Waiting for the driver");
+                                : gpuAsleep ? Loc.T("Asleep · D3")
+                                : DeepGpuTelemetry ? Loc.T("Waiting for the driver")
+                                : Loc.T("Deep GPU telemetry is off");
 
                             if (smi is { HasData: true } gpuData)
                             {
@@ -3738,10 +4091,11 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         StopTelemetryPolling();
 
         // Persist the last slider position even if the window is closed before the 250 ms
-        // debounce elapses.
-        _fanDebouncer.Flush();
+        // debounce elapses - but only while Custom is still the mode it was staged in.
+        if (IsCustomFanEnabled && !FansLocked && !IsCurveModeEnabled) _fanDebouncer.Flush();
+        else _fanDebouncer.Cancel();
         _fanDebouncer.Dispose();
         _gpuManager.Dispose();
-        CpuClock.Close();
+        _cpuClock.Dispose();
     }
 }

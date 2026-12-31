@@ -516,15 +516,17 @@ internal static class ThemePalette
         Add(d, "AccentDeepBrush", accentDeep);
         Add(d, "AccentWashBrush", accentWash);
         Add(d, "AccentSoftBrush", Color.FromArgb(41, accent.R, accent.G, accent.B));
-        Add(d, "OnAccentBrush", Luminance(accent) > 0.55 ? Parse("#0A0B0E") : Colors.White);
+        // Text sits on AccentDeepBrush, so pick ink by WCAG contrast against that fill.
+        var onAccentInk = Parse("#0A0B0E");
+        Add(d, "OnAccentBrush", Contrast(onAccentInk, accentDeep) > Contrast(Colors.White, accentDeep) ? onAccentInk : Colors.White);
 
         // --- fixed status -------------------------------------------------------------------
         Add(d, "DangerBrush", display.Danger);
         Add(d, "WarnBrush", display.Warn);
         Add(d, "SuccessBrush", display.Success);
         Add(d, "HotBrush", hot);
-        Add(d, "CyanBrush", Parse("#00E5FF"));
-        var seriesGpu = SeriesGpu(accent);
+        Add(d, "CyanBrush", light ? Parse("#0E7490") : Parse("#00E5FF"));
+        var seriesGpu = ClampLuminance(SeriesGpu(accent), display.AccentMin, display.AccentMax);
         Add(d, "SeriesGpuBrush", seriesGpu);
         Add(d, "SeriesGpuSoftBrush", Color.FromArgb(36, seriesGpu.R, seriesGpu.G, seriesGpu.B));
         Add(d, "CyanSoftBrush", Color.FromArgb(light ? (byte)22 : (byte)26, 0x00, 0xE5, 0xFF));
@@ -539,6 +541,67 @@ internal static class ThemePalette
         Add(d, "WarnSoftBrush", Color.FromArgb(20, display.Warn.R, display.Warn.G, display.Warn.B));
         Add(d, "SuccessSoftBrush", Color.FromArgb(20, display.Success.R, display.Success.G, display.Success.B));
         Add(d, "ScrimBrush", display.Scrim);
+
+        // --- desktop redesign semantic tokens ----------------------------------------------
+        // Layered on top of Canvas(...) so BlueprintDrift() remains exact. Adapts smoothly
+        // across all Dark and Light surface/card/accent choices.
+        var isMidnightDefault = !light && surface == ThemeSurface.Midnight && card == ThemeCard.Default;
+        var desktopBg = isMidnightDefault ? Parse("#0C0C13") : (light ? canvas.Bg1 : Shade(canvas.Bg1, 4));
+        var desktopPanel = isMidnightDefault ? Parse("#13131D") : (light ? canvas.CardTop : Nudge(canvas.CardBottom, 2));
+        var desktopPanelInner = isMidnightDefault ? Parse("#191926") : (light ? Shade(desktopPanel, 9) : Lift(desktopPanel, 6));
+        var desktopPanelHover = isMidnightDefault ? Parse("#1B1B29") : (light ? Nudge(desktopPanel, -12) : Lift(desktopPanel, 8));
+        var desktopLine = isMidnightDefault ? Parse("#24243A") : canvas.Line;
+        var desktopLine2 = isMidnightDefault ? Parse("#2F2F4A") : canvas.Line2;
+        var accentActiveBg = light
+            ? Tint(accent, saturation: 0.35, lightness: 0.92)
+            : Blend(desktopPanelInner, accent, 0.22);
+        var gpuSleepBg = light
+            ? Tint(Parse("#0891B2"), saturation: 0.38, lightness: 0.93)
+            : Parse("#0E2530");
+        var gpuSleepBorder = light
+            ? Parse("#67C5D6")
+            : Parse("#164E63");
+        var successSoftBorder = light
+            ? Blend(display.Success, Colors.White, 0.55)
+            : Parse("#14532D");
+        var warnBannerBg = light
+            ? Parse("#FEF7E6")
+            : Parse("#251D10");
+        var warnBannerBorder = light
+            ? Parse("#E7C67A")
+            : Parse("#6B4E16");
+        var warnBannerText = light
+            ? Parse("#92400E")
+            : Parse("#FCD34D");
+        var dangerBannerBg = light
+            ? Parse("#FEECEE")
+            : Parse("#2A0F17");
+        var dangerBannerBorder = light
+            ? Parse("#F2A8B2")
+            : Parse("#7F1D1D");
+        var dangerBannerText = light
+            ? Parse("#B91C1C")
+            : Parse("#FCA5A5");
+
+        Add(d, "DesktopBgBrush", desktopBg);
+        Add(d, "DesktopPanelBrush", desktopPanel);
+        Add(d, "DesktopPanelInnerBrush", desktopPanelInner);
+        Add(d, "DesktopPanelHoverBrush", desktopPanelHover);
+        Add(d, "DesktopLineBrush", desktopLine);
+        Add(d, "DesktopLine2Brush", desktopLine2);
+        Add(d, "AccentActiveBgBrush", accentActiveBg);
+        Add(d, "GpuSleepBgBrush", gpuSleepBg);
+        Add(d, "GpuSleepBorderBrush", gpuSleepBorder);
+        Add(d, "SuccessSoftBorderBrush", successSoftBorder);
+        Add(d, "WarnBannerBgBrush", warnBannerBg);
+        Add(d, "WarnBannerBorderBrush", warnBannerBorder);
+        Add(d, "WarnBannerTextBrush", warnBannerText);
+        Add(d, "DangerBannerBgBrush", dangerBannerBg);
+        Add(d, "DangerBannerBorderBrush", dangerBannerBorder);
+        Add(d, "DangerBannerTextBrush", dangerBannerText);
+        d["GpuSleepGradBrush"] = new LinearGradientBrush(gpuSleepBg, desktopPanel, 45);
+        d["AccentGradCardBrush"] = new LinearGradientBrush(
+            light ? accentWash : Blend(desktopPanel, accent, 0.16), desktopPanel, 0);
 
         // --- fan curve ramp -----------------------------------------------------------------
         var ramp = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
@@ -575,6 +638,27 @@ internal static class ThemePalette
         }
 
         return (0.2126 * Channel(c.R)) + (0.7152 * Channel(c.G)) + (0.0722 * Channel(c.B));
+    }
+
+    /// <summary>WCAG contrast ratio between two colours.</summary>
+    private static double Contrast(Color a, Color b)
+    {
+        var la = Luminance(a);
+        var lb = Luminance(b);
+        return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+    }
+
+    /// <summary>Dark ink or white, whichever contrasts more with <paramref name="bg"/>
+    /// (chosen by luminance, so it is safe against any badge/fill colour in either theme).</summary>
+    public static Color ReadableForeground(Color bg) =>
+        Contrast(Parse("#0A0B0E"), bg) >= Contrast(Colors.White, bg) ? Parse("#0A0B0E") : Colors.White;
+
+    /// <summary>Pulls a user colour into the display accent luminance window for the current
+    /// light/dark mode, so it stays readable as a label/border on the button surface.</summary>
+    public static Color ReadableLabel(Color raw, bool light)
+    {
+        var display = Display(light);
+        return ClampLuminance(raw, display.AccentMin, display.AccentMax);
     }
 
     public static Color Blend(Color from, Color to, double t)
@@ -623,8 +707,8 @@ internal static class ThemePalette
     /// original hand-picked wash (#1A1225) was made. A plain blend does not reproduce it.</summary>
     private static Color Tint(Color accent, double saturation, double lightness)
     {
-        var (h, _, _) = ToHsl(accent);
-        return FromHsl(h, saturation, lightness);
+        var (h, s, _) = ToHsl(accent);
+        return FromHsl(h, Math.Min(s, saturation), lightness);
     }
 
     private static (double H, double S, double L) ToHsl(Color c)

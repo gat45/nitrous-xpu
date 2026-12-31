@@ -21,7 +21,6 @@ using Nitrous.Ui.Theme;
 
 using Brush = System.Windows.Media.Brush;
 using Color = System.Windows.Media.Color;
-using ColorConverter = System.Windows.Media.ColorConverter;
 using Application = System.Windows.Application;
 using Button = System.Windows.Controls.Button;
 using Brushes = System.Windows.Media.Brushes;
@@ -58,11 +57,19 @@ public sealed partial class SetupPage : UserControl
             ? ScrollBarVisibility.Auto
             : ScrollBarVisibility.Hidden;
 
+        SetupChargeLimitRun.Text = Loc.T("Off");
         AboutVersionText.Text = Loc.F("Nitrous {0}", UpdateManager.CurrentVersion);
         AboutBuildText.Text = string.IsNullOrEmpty(AppVersion.Commit) ? string.Empty : Loc.F("Build {0}", AppVersion.Commit);
         Unloaded += (_, _) =>
         {
             _overlayOpacityDebouncer.Flush();
+            _overlayOpacityDebouncer.Dispose();
+            foreach (var debouncer in _micPinDebouncers.Values)
+            {
+                debouncer.Flush();
+                debouncer.Dispose();
+            }
+            _micPinDebouncers.Clear();
             _windowsKeyLockWait?.Unregister(null);
             _windowsKeyLockWait = null;
             _windowsKeyLockSignal?.Dispose();
@@ -83,7 +90,7 @@ public sealed partial class SetupPage : UserControl
     internal void SetScrollbars(ScrollBarVisibility mode) => SetupScroller.VerticalScrollBarVisibility = mode;
 
     /// <summary>The DASH footer row repeats the charge limit, which the window refreshes each tick.</summary>
-    internal void SetChargeLimitText(string text) => SetupChargeLimitValue.Text = text;
+    internal void SetChargeLimitText(string text) => SetupChargeLimitRun.Text = text;
 
     /// <summary>The categories that need a periodic read while they are open.</summary>
     internal void Tick()
@@ -113,6 +120,7 @@ public sealed partial class SetupPage : UserControl
 
     internal void ScrollToOverlayForCapture()
     {
+        if (ThemeHudTab is not null) ThemeHudTab.IsChecked = true;
         UpdateLayout();
         if (SetupScroller.Content is FrameworkElement content && HardwareOverlayCard is not null)
         {
@@ -120,6 +128,296 @@ public sealed partial class SetupPage : UserControl
                 .Transform(new System.Windows.Point(0, 0)).Y;
             SetupScroller.ScrollToVerticalOffset(Math.Max(0, top - 8));
         }
+    }
+
+    private void ThemeSubTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (ThemeLookPanel is null || ThemeHudPanel is null) return;
+        var look = ThemeLookTab.IsChecked == true;
+        ThemeLookPanel.Visibility = look ? Visibility.Visible : Visibility.Collapsed;
+        ThemeHudPanel.Visibility = look ? Visibility.Collapsed : Visibility.Visible;
+        if (!look)
+        {
+            UpdateHudPreview();
+            UpdateToastPreview();
+        }
+    }
+
+    private void CalibrationTurnOffLimit_Click(object sender, RoutedEventArgs e)
+    {
+        if (Vm is { } vm) vm.ChargeLimit = false;
+    }
+
+    private async void ChargeOnce_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is DashboardViewModel vm) await vm.ToggleChargeOnceAsync();
+    }
+
+    private static IEnumerable<CheckBox> MetricCheckBoxes(DependencyObject root)
+    {
+        if (root is not System.Windows.Controls.Panel panel) yield break;
+        foreach (var child in panel.Children)
+        {
+            if (child is CheckBox cb && cb.Tag is string)
+                yield return cb;
+            else if (child is DependencyObject nested)
+                foreach (var inner in MetricCheckBoxes(nested))
+                    yield return inner;
+        }
+    }
+
+    private void UpdateHudPreview()
+    {
+        if (HudPreviewBorder is null || HudPreviewWrap is null || MonitorMetricsGrid is null) return;
+        var on = TogMonitorOverlay.IsChecked == true;
+        if (HudControlsWrap is not null)
+        {
+            HudControlsWrap.IsEnabled = on;
+            HudControlsWrap.Opacity = on ? 1.0 : 0.4;
+        }
+
+        HudPreviewBorder.Opacity = on ? 1.0 : 0.35;
+        var design = MonitorDesignBox.SelectedIndex switch { 1 => "Card", 2 => "Pill", 3 => "Minimal", 4 => "Meters", _ => "Nitro" };
+        HudPreviewBorder.CornerRadius = design switch { "Pill" => new CornerRadius(99), "Minimal" => new CornerRadius(0), _ => new CornerRadius(8) };
+        HudPreviewBorder.BorderThickness = design == "Minimal" ? new Thickness(0) : new Thickness(1);
+        var layoutVert = MonitorLayoutBox.SelectedIndex == 1;
+        HudPreviewWrap.Orientation = layoutVert ? System.Windows.Controls.Orientation.Vertical : System.Windows.Controls.Orientation.Horizontal;
+        HudPreviewWrap.MaxHeight = layoutVert ? 132 : double.PositiveInfinity;
+
+        // Read the actual HUD settings (not the theme): opacity and Dark/Light/match-theme mode
+        // resolve through the same palette the overlay form uses, fonts through its resolver,
+        // and thermal alerts use its thresholds (85/78 C, 95/80 %).
+        var opacityPercent = MonitorOpacitySlider is not null
+            ? Math.Clamp((int)Math.Round(MonitorOpacitySlider.Value), 0, 100)
+            : MonitorOverlayPreferences.OpacityPercent;
+        var themeMode = MonitorThemeBox?.SelectedIndex is >= 0
+            ? (OverlayThemeMode)Math.Clamp(MonitorThemeBox.SelectedIndex, 0, MonitorOverlayPreferences.ThemeModes.Length - 1)
+            : MonitorOverlayPreferences.ThemeMode;
+        var fontChoice = MonitorFontBox?.SelectedItem is ComboBoxItem { Tag: string fontTag }
+            ? fontTag
+            : MonitorOverlayPreferences.FontChoice;
+        var thermalOn = TogMonitorThermalColor is not null
+            ? TogMonitorThermalColor.IsChecked == true
+            : MonitorOverlayPreferences.ThermalColor;
+        var palette = MonitorOverlayPreferences.ResolveThemePalette(themeMode, opacityPercent);
+        var (labelFont, valueFont) = MonitorOverlayPreferences.ResolveFontFamilies(fontChoice);
+        var fahrenheit = TemperatureDisplay.UseFahrenheit;
+
+        HudPreviewBorder.Background = new SolidColorBrush(WpfColor(palette.Background));
+        HudPreviewBorder.BorderBrush = new SolidColorBrush(WpfColor(palette.Border));
+
+        HudPreviewWrap.Children.Clear();
+        var samples = new Dictionary<string, string>
+        {
+            ["cpu_temp"] = HudTempSample(82, fahrenheit), ["cpu_load"] = "12%", ["cpu_clock"] = "3.76G", ["cpu_fan"] = "2430",
+            ["gpu_temp"] = "D3", ["gpu_load"] = "—", ["gpu_clock"] = "—", ["gpu_power"] = "—", ["gpu_vram"] = "—", ["gpu_fan"] = "2409",
+            ["ram"] = "42%", ["battery"] = "80%", ["power_mode"] = "PERF",
+            ["fps"] = "—", ["frame_time"] = "—", ["average_fps"] = "—", ["low_fps_1"] = "—", ["low_fps_01"] = "—"
+        };
+        foreach (var cb in MetricCheckBoxes(MonitorMetricsGrid))
+        {
+            if (cb.IsChecked != true || cb.Tag is not string id) continue;
+            var label = (cb.Content?.ToString() ?? id).Replace(' ', '·');
+            var val = samples.TryGetValue(id, out var s) ? s : "—";
+            var sp = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, Margin = new Thickness(0, 1, 10, 1) };
+            var labelTb = new TextBlock
+            {
+                Text = label + " ",
+                FontSize = 8,
+                FontFamily = new System.Windows.Media.FontFamily(labelFont),
+                Foreground = new SolidColorBrush(WpfColor(palette.TextMuted))
+            };
+            sp.Children.Add(labelTb);
+            var valTb = new TextBlock
+            {
+                Text = val,
+                FontSize = 8.5,
+                FontWeight = FontWeights.Bold,
+                FontFamily = new System.Windows.Media.FontFamily(valueFont),
+                Foreground = new SolidColorBrush(WpfColor(HudValueColor(id, palette, thermalOn, 82, 12)))
+            };
+            sp.Children.Add(valTb);
+            HudPreviewWrap.Children.Add(sp);
+        }
+
+        if (HudPreviewWrap.Children.Count == 0)
+        {
+            var emptyTb = new TextBlock { Text = Loc.T("Pick a sensor below"), FontSize = 8.5 };
+            emptyTb.SetResourceReference(TextBlock.ForegroundProperty, "TextDimBrush");
+            HudPreviewWrap.Children.Add(emptyTb);
+        }
+    }
+
+    private static Color WpfColor(System.Drawing.Color color) =>
+        Color.FromArgb(color.A, color.R, color.G, color.B);
+
+    /// <summary>A preview temperature in the chosen unit; storage stays Celsius.</summary>
+    internal static string HudTempSample(int celsius, bool fahrenheit) =>
+        fahrenheit ? $"{(int)Math.Round(celsius * 9.0 / 5.0 + 32.0)}\u00b0F" : $"{celsius}\u00b0C";
+
+    /// <summary>Thermal-alert colour for a preview value, mirroring HardwareOverlayForm thresholds.</summary>
+    internal static System.Drawing.Color HudValueColor(string id, OverlayPalette palette, bool thermalOn, int tempCelsius, int loadPercent)
+    {
+        if (!thermalOn) return palette.TextPrimary;
+        return id switch
+        {
+            "cpu_temp" or "gpu_temp" => tempCelsius >= 85 ? palette.Danger : tempCelsius >= 78 ? palette.Warn : palette.TextPrimary,
+            "cpu_load" or "gpu_load" or "ram" => loadPercent >= 95 ? palette.Danger : loadPercent >= 80 ? palette.Warn : palette.TextPrimary,
+            _ => palette.TextPrimary
+        };
+    }
+
+    private PowerProfile _toastPreviewProfile = PowerProfile.Performance;
+
+    private void UpdateToastPreview()
+    {
+        if (ToastPreviewBorder is null || ToastPreviewDot is null || ToastPreviewTitle is null || ToastPreviewSub is null) return;
+        var colour = ModeColors.For(_toastPreviewProfile);
+        var brush = new SolidColorBrush(Color.FromRgb(colour.R, colour.G, colour.B));
+        ToastPreviewDot.Fill = brush;
+        ToastPreviewTitle.Text = Loc.T(_toastPreviewProfile.ToString());
+
+        var design = OsdDesignBox.SelectedIndex switch { 1 => "Compact", 2 => "Minimal", 3 => "Nitro", _ => "Card" };
+        ToastPreviewSub.Visibility = design == "Minimal" ? Visibility.Collapsed : Visibility.Visible;
+        if (design == "Nitro")
+            ToastPreviewBorder.BorderBrush = brush;
+        else
+            ToastPreviewBorder.SetResourceReference(Border.BorderBrushProperty, "DesktopLine2Brush");
+        ToastPreviewBorder.Padding = design is "Compact" or "Minimal" ? new Thickness(10, 5, 10, 5) : new Thickness(12, 8, 12, 8);
+    }
+
+    private static readonly (string Title, string Desc, string Cat, string Sub)[] SearchIndex =
+    [
+        ("Charge limit", "Battery · stops charging at 80%", "power", ""),
+        ("USB charging", "Power USB ports while off (10% / 20% / 30%)", "power", ""),
+        ("Battery calibration", "Drain to empty and recharge to 100%", "power", ""),
+        ("Auto-Switch Scene", "Switch scene on AC vs DC (battery)", "power", ""),
+        ("App profiles", "Apply a scene while a chosen app runs", "power", ""),
+        ("Deep GPU telemetry", "NVIDIA clocks, load, VRAM and power", "system", ""),
+        ("Deep CPU telemetry", "Effective clock and PawnIO package power", "system", ""),
+        ("Tray telemetry history", "Keep 15 min of graph history while closed", "system", ""),
+        ("Run on startup", "Start Nitrous in the tray at sign-in", "system", ""),
+        ("Boot logo", "Custom splash picture at power-on", "system", ""),
+        ("Acer services", "Disable or restore Acer OEM services", "system", ""),
+        ("Diagnostics & EC probe", "Export zip bundle, EC probe, open logs", "system", ""),
+        ("Global hotkeys", "Dashboard, Power Mode, Scenes, Fans, Mute, HUD, Sync", "keys", ""),
+        ("Backlight auto-off", "Turn off keyboard backlight after inactivity", "keys", ""),
+        ("Windows key lock", "Prevent Windows key opening Start", "keys", ""),
+        ("Sticky Keys", "Windows accessibility setting", "keys", ""),
+        ("Microphone guard", "Pin capture input level & mute per mic", "sound", ""),
+        ("Dashboard mode", "Switch between Compact and Desktop window", "theme", "look"),
+        ("Theme mode, preset & accent", "Dark/Light/System, presets, colours", "theme", "look"),
+        ("Font, corners & language", "Typography, radius, °C/°F, 9 languages", "theme", "look"),
+        ("UI scale & window opacity", "90–125% scale, 90–100% opacity, reset size", "theme", "look"),
+        ("Animations & smooth scrolling", "Chart motion, scroll spring, transitions", "theme", "look"),
+        ("Dashboard cards", "Show/hide Temperature, Power, Display, Fans", "theme", "look"),
+        ("Hardware overlay (HUD) & FPS", "Click-through overlay, 18 CPU/GPU/SYS/FPS sensors", "theme", "hud"),
+        ("Toast & tray colours", "Profile toast design, position, tray icon style", "theme", "hud"),
+        ("About, licence & privacy", "MIT licence, GitHub, Discord, zero telemetry", "about", "")
+    ];
+
+    // Localized tab labels (S0049 Power, S0051 System, S0053 Keyboard, S0055 Sound, S0057 Theme, S0059 About);
+    // S0423 is "SETUP" itself, so no category tag needs a new key.
+    private static string SearchCategoryLabel(string cat) => cat switch
+    {
+        "power" => Loc.X("S0049"),
+        "system" => Loc.X("S0051"),
+        "keys" => Loc.X("S0053"),
+        "sound" => Loc.X("S0055"),
+        "theme" => Loc.X("S0057"),
+        "about" => Loc.X("S0059"),
+        _ => cat
+    };
+
+    private bool _clearingSearch;
+
+    private void SetupSearch_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (SetupSearchPanel is null || SetupSearchHits is null) return;
+        var q = (SetupSearchBox.Text ?? "").Trim();
+        SetupClearSearchBtn.Visibility = q.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (q.Length == 0)
+        {
+            SetupSearchPanel.Visibility = Visibility.Collapsed;
+            if (!_clearingSearch) ShowCategory();
+            return;
+        }
+
+        SetupPowerPanel.Visibility = Visibility.Collapsed;
+        SetupSystemPanel.Visibility = Visibility.Collapsed;
+        SetupKeysPanel.Visibility = Visibility.Collapsed;
+        SetupSoundPanel.Visibility = Visibility.Collapsed;
+        SetupThemePanel.Visibility = Visibility.Collapsed;
+        SetupAboutPanel.Visibility = Visibility.Collapsed;
+        SetupSearchPanel.Visibility = Visibility.Visible;
+
+        var hits = SearchIndex.Where(x =>
+        {
+            var raw = x.Title + " " + x.Desc + " " + x.Cat + " " + SearchCategoryLabel(x.Cat);
+            var localized = Loc.T(x.Title) + " " + Loc.T(x.Desc) + " " + Loc.T(x.Cat) + " " + SearchCategoryLabel(x.Cat);
+            return raw.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || localized.Contains(q, StringComparison.OrdinalIgnoreCase);
+        }).ToList();
+        SetupSearchCount.Text = hits.Count == 1 ? Loc.T("1 match") : Loc.F("{0} matches", hits.Count);
+        SetupSearchHits.Children.Clear();
+
+        foreach (var hit in hits)
+        {
+            var card = new Border
+            {
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(11, 8, 11, 8),
+                Margin = new Thickness(0, 0, 8, 8),
+                Cursor = System.Windows.Input.Cursors.Hand
+            };
+            card.SetResourceReference(Border.CornerRadiusProperty, "DesktopInnerRadius");
+            card.SetResourceReference(Border.BackgroundProperty, "DesktopPanelInnerBrush");
+            card.SetResourceReference(Border.BorderBrushProperty, "DesktopLineBrush");
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var sp = new StackPanel();
+            Grid.SetColumn(sp, 0);
+            var hitTitle = new TextBlock { Text = Loc.T(hit.Title), FontSize = 9.5, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+            hitTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            sp.Children.Add(hitTitle);
+            var hitDesc = new TextBlock { Text = Loc.T(hit.Desc), FontSize = 8, TextWrapping = TextWrapping.Wrap };
+            hitDesc.SetResourceReference(TextBlock.ForegroundProperty, "TextDimBrush");
+            sp.Children.Add(hitDesc);
+            g.Children.Add(sp);
+            var tag = new Border
+            {
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            tag.SetResourceReference(FrameworkElement.StyleProperty, "PillChip");
+            var tagText = new TextBlock { Text = SearchCategoryLabel(hit.Cat).ToUpperInvariant() + " →", FontSize = 8 };
+            tagText.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
+            tag.Child = tagText;
+            Grid.SetColumn(tag, 1);
+            g.Children.Add(tag);
+            card.Child = g;
+            var targetCat = hit.Cat;
+            var targetSub = hit.Sub;
+            card.MouseLeftButtonUp += (_, _) =>
+            {
+                SetupSearchBox.Text = "";
+                SelectCategory(targetCat);
+                if (targetCat == "theme" && targetSub == "hud") ThemeHudTab.IsChecked = true;
+                else if (targetCat == "theme" && targetSub == "look") ThemeLookTab.IsChecked = true;
+            };
+            SetupSearchHits.Children.Add(card);
+        }
+    }
+
+    private void SetupClearSearch_Click(object sender, RoutedEventArgs e) => SetupSearchBox.Text = "";
+
+    private void SetupSearchBox_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        SetupSearchBox.Text = "";
+        e.Handled = true;
     }
     // --- setup: system ------------------------------------------------------------------------
 
@@ -134,13 +432,17 @@ public sealed partial class SetupPage : UserControl
 
         _ = Task.Run(() =>
         {
+            if (!BootLogo.IsSupported) return;
             var current = BootLogo.Read();
             var preview = current?.Data is { } data ? LoadLogoImage(data) : null;
             try
             {
                 Dispatcher.InvokeAsync(() =>
                 {
+                    BootLogoCard.Visibility = Visibility.Visible;
                     BootLogoPreview.Source = preview;
+                    if (BootLogoMonogram is not null)
+                        BootLogoMonogram.Visibility = preview is null ? Visibility.Visible : Visibility.Collapsed;
                     BootLogoRemoveButton.IsEnabled = current is not null;
                     BootLogoStatus.Text = overrideStatus ?? (current is null
                         ? Loc.T("Acer's splash is showing. A change appears at the next power-on.")
@@ -435,17 +737,17 @@ public sealed partial class SetupPage : UserControl
             {
                 Width = 26,
                 Height = 22,
+                CornerRadius = new CornerRadius(6),
                 Margin = new Thickness(0, 0, 6, 4),
                 Cursor = System.Windows.Input.Cursors.Hand,
                 BorderThickness = new Thickness(selected ? 2 : 1),
-                BorderBrush = selected
-                    ? (Brush)FindResource("TextPrimaryBrush")
-                    : (Brush)FindResource("Line2Brush"),
-                Background = choice == ThemeManager.Auto
-                    ? (Brush)FindResource("WellBrush")
-                    : new SolidColorBrush((Color)ColorConverter.ConvertFromString(choice)),
                 ToolTip = Loc.T(label)
             };
+            swatch.SetResourceReference(Border.BorderBrushProperty, selected ? "TextPrimaryBrush" : "DesktopLine2Brush");
+            if (choice == ThemeManager.Auto)
+                swatch.SetResourceReference(Border.BackgroundProperty, "DesktopPanelInnerBrush");
+            else
+                swatch.Background = new SolidColorBrush(ThemeManager.DisplayAccent(choice));
 
             if (choice == ThemeManager.Auto)
             {
@@ -464,21 +766,22 @@ public sealed partial class SetupPage : UserControl
             swatch.MouseLeftButtonUp += (_, _) =>
             {
                 ThemeManager.Set(Application.Current, choice);
-                BuildAccentSwatches();
+                OnThemeShown();
             };
 
             AccentSwatches.Children.Add(swatch);
         }
 
         // A fixed spectrum rather than the current choice: this swatch opens a picker.
+        var customSelected = choices.All(c => !string.Equals(ThemeManager.Choice, c.Choice, StringComparison.OrdinalIgnoreCase));
         var custom = new Border
         {
             Width = 26,
             Height = 22,
+            CornerRadius = new CornerRadius(6),
             Margin = new Thickness(0),
             Cursor = System.Windows.Input.Cursors.Hand,
-            BorderThickness = new Thickness(1),
-            BorderBrush = (Brush)FindResource("Line2Brush"),
+            BorderThickness = new Thickness(customSelected ? 2 : 1),
             Background = new LinearGradientBrush
             {
                 StartPoint = new System.Windows.Point(0, 0),
@@ -494,6 +797,7 @@ public sealed partial class SetupPage : UserControl
             },
             ToolTip = Loc.T("Pick any colour")
         };
+        custom.SetResourceReference(Border.BorderBrushProperty, customSelected ? "TextPrimaryBrush" : "DesktopLine2Brush");
 
         custom.MouseLeftButtonUp += (_, _) =>
         {
@@ -512,7 +816,7 @@ public sealed partial class SetupPage : UserControl
 
                 var chosen = Color.FromRgb(dialog.Color.R, dialog.Color.G, dialog.Color.B);
                 ThemeManager.Set(Application.Current, ThemePalette.Hex(chosen));
-                BuildAccentSwatches();
+                OnThemeShown();
             }
             finally
             {
@@ -634,7 +938,7 @@ public sealed partial class SetupPage : UserControl
         TogMonitorThermalColor.IsChecked = MonitorOverlayPreferences.ThermalColor;
 
         var activeMetrics = MonitorOverlayPreferences.Metrics;
-        foreach (var check in MonitorMetricsGrid.Children.OfType<CheckBox>())
+        foreach (var check in MetricCheckBoxes(MonitorMetricsGrid))
         {
             if (check.Tag is string id)
             {
@@ -644,6 +948,8 @@ public sealed partial class SetupPage : UserControl
         }
 
         BuildOsdColourSwatches();
+        UpdateHudPreview();
+        UpdateToastPreview();
     }
 
     private void OsdDesign_Changed(object sender, SelectionChangedEventArgs e)
@@ -653,6 +959,7 @@ public sealed partial class SetupPage : UserControl
         var design = (UiPreferences.ToastDesign)Math.Clamp(
             OsdDesignBox.SelectedIndex, 0, UiPreferences.OsdDesigns.Length - 1);
         SettingsManager.Save("OsdDesign", design.ToString());
+        UpdateToastPreview();
     }
 
     private void OsdPosition_Changed(object sender, SelectionChangedEventArgs e)
@@ -704,6 +1011,7 @@ public sealed partial class SetupPage : UserControl
         if (_themeLoading) return;
 
         SettingsManager.Save(MonitorOverlayPreferences.EnabledKey, TogMonitorOverlay.IsChecked == true ? 1 : 0);
+        UpdateHudPreview();
         AppearanceChangeSignal.Notify();
     }
 
@@ -713,6 +1021,7 @@ public sealed partial class SetupPage : UserControl
 
         var design = (OverlayDesign)Math.Clamp(MonitorDesignBox.SelectedIndex, 0, MonitorOverlayPreferences.Designs.Length - 1);
         SettingsManager.Save(MonitorOverlayPreferences.DesignKey, design.ToString());
+        UpdateHudPreview();
         AppearanceChangeSignal.Notify();
     }
 
@@ -722,6 +1031,7 @@ public sealed partial class SetupPage : UserControl
 
         var layout = (OverlayLayout)Math.Clamp(MonitorLayoutBox.SelectedIndex, 0, MonitorOverlayPreferences.Layouts.Length - 1);
         SettingsManager.Save(MonitorOverlayPreferences.LayoutKey, layout.ToString());
+        UpdateHudPreview();
         AppearanceChangeSignal.Notify();
     }
 
@@ -749,6 +1059,7 @@ public sealed partial class SetupPage : UserControl
 
         var percent = Math.Clamp((int)Math.Round(e.NewValue), 0, 100);
         MonitorOpacityText.Text = $"{percent}%";
+        UpdateHudPreview();
         _overlayOpacityDebouncer.Debounce(50, () =>
         {
             SettingsManager.Save(MonitorOverlayPreferences.OpacityKey, percent);
@@ -762,6 +1073,7 @@ public sealed partial class SetupPage : UserControl
 
         var mode = (OverlayThemeMode)Math.Clamp(MonitorThemeBox.SelectedIndex, 0, MonitorOverlayPreferences.ThemeModes.Length - 1);
         SettingsManager.Save(MonitorOverlayPreferences.ThemeKey, MonitorOverlayPreferences.ThemeModeLabel(mode));
+        UpdateHudPreview();
         AppearanceChangeSignal.Notify();
     }
 
@@ -770,6 +1082,7 @@ public sealed partial class SetupPage : UserControl
         if (_themeLoading || MonitorFontBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
 
         SettingsManager.Save(MonitorOverlayPreferences.FontKey, tag);
+        UpdateHudPreview();
         AppearanceChangeSignal.Notify();
     }
 
@@ -787,6 +1100,7 @@ public sealed partial class SetupPage : UserControl
         if (_themeLoading) return;
 
         SettingsManager.Save(MonitorOverlayPreferences.ThermalColorKey, TogMonitorThermalColor.IsChecked == true ? 1 : 0);
+        UpdateHudPreview();
         AppearanceChangeSignal.Notify();
     }
 
@@ -795,17 +1109,18 @@ public sealed partial class SetupPage : UserControl
         if (_themeLoading) return;
 
         var mask = MonitorMetric.None;
-        foreach (var check in MonitorMetricsGrid.Children.OfType<CheckBox>())
+        foreach (var check in MetricCheckBoxes(MonitorMetricsGrid))
         {
             if (check.IsChecked == true && check.Tag is string id)
                 mask |= MonitorOverlayPreferences.ParseMetrics(id);
         }
 
         SettingsManager.Save(MonitorOverlayPreferences.MetricsKey, MonitorOverlayPreferences.SerializeMetrics(mask));
+        UpdateHudPreview();
         AppearanceChangeSignal.Notify();
     }
 
-    /// <summary>One swatch per mode, initialled so they read without labels.</summary>
+    /// <summary>One rounded pill per mode; clicking updates the live toast preview and opens the colour picker.</summary>
     private void BuildOsdColourSwatches()
     {
         if (OsdColourRow is null) return;
@@ -814,33 +1129,53 @@ public sealed partial class SetupPage : UserControl
         foreach (var (profile, name, _) in ModeColors.Choices)
         {
             var colour = ModeColors.For(profile);
-            var ink = ModeColors.InkFor(colour);
+            var modeBrush = new SolidColorBrush(Color.FromRgb(colour.R, colour.G, colour.B));
             var display = Loc.T(name);
+            var isPreview = profile == _toastPreviewProfile;
+
+            var inner = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            inner.Children.Add(new System.Windows.Shapes.Ellipse
+            {
+                Width = 8,
+                Height = 8,
+                Margin = new Thickness(0, 0, 6, 0),
+                Fill = modeBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var text = new TextBlock
+            {
+                Text = display,
+                FontSize = 8.5,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            text.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            inner.Children.Add(text);
 
             var swatch = new Border
             {
-                Width = 26,
-                Height = 22,
-                Margin = new Thickness(0, 0, 6, 4),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8, 4, 9, 4),
+                Margin = new Thickness(0, 0, 6, 5),
                 Cursor = System.Windows.Input.Cursors.Hand,
                 BorderThickness = new Thickness(1),
-                BorderBrush = (Brush)FindResource("Line2Brush"),
-                Background = new SolidColorBrush(Color.FromRgb(colour.R, colour.G, colour.B)),
-                Child = new TextBlock
-                {
-                    Text = display[..1],
-                    FontSize = 9,
-                    FontWeight = FontWeights.Bold,
-                    Foreground = new SolidColorBrush(Color.FromRgb(ink.R, ink.G, ink.B)),
-                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                    VerticalAlignment = System.Windows.VerticalAlignment.Center
-                },
+                Child = inner,
                 ToolTip = Loc.F("{0}: the colour its toast and tray icon use", display)
             };
+            if (isPreview)
+                swatch.BorderBrush = modeBrush;
+            else
+                swatch.SetResourceReference(Border.BorderBrushProperty, "DesktopLine2Brush");
+            swatch.SetResourceReference(Border.BackgroundProperty, "DesktopPanelInnerBrush");
 
             var picked = profile;
             var label = name;
-            swatch.MouseLeftButtonUp += (_, _) => PickOsdColour(picked, label);
+            swatch.MouseLeftButtonUp += (_, _) =>
+            {
+                _toastPreviewProfile = picked;
+                UpdateToastPreview();
+                PickOsdColour(picked, label);
+            };
             OsdColourRow.Children.Add(swatch);
         }
     }
@@ -858,10 +1193,15 @@ public sealed partial class SetupPage : UserControl
 
         try
         {
-            if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+            if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK)
+            {
+                BuildOsdColourSwatches();
+                return;
+            }
 
             ModeColors.Save(profile, dialog.Color);
             BuildOsdColourSwatches();
+            UpdateToastPreview();
             AppearanceChangeSignal.Notify();
         }
         finally
@@ -876,6 +1216,7 @@ public sealed partial class SetupPage : UserControl
     {
         ModeColors.Reset();
         BuildOsdColourSwatches();
+        UpdateToastPreview();
         AppearanceChangeSignal.Notify();
     }
 
@@ -943,7 +1284,8 @@ public sealed partial class SetupPage : UserControl
     {
         if (_themeLoading || ThemeUnitBox.SelectedIndex < 0) return;
 
-        SettingsManager.Save("TemperatureUnit", ThemeUnitBox.SelectedIndex == 1 ? 1 : 0);
+        SettingsProfile.Save("TemperatureUnit", ThemeUnitBox.SelectedIndex == 1 ? 1 : 0);
+        Vm?.RefreshTemperatureLabels();
         AppearanceChangeSignal.Notify();
     }
 
@@ -1036,8 +1378,8 @@ public sealed partial class SetupPage : UserControl
     {
         if (ThemeWindowSizeText is null) return;
 
-        var width = SettingsManager.Get("DesktopWidth", 1280);
-        var height = SettingsManager.Get("DesktopHeight", 820);
+        var (width, height) = Shell?.LiveNormalSize()
+            ?? (SettingsManager.Get("DesktopWidth", 1280), SettingsManager.Get("DesktopHeight", 820));
         ThemeWindowSizeText.Text = Shell?.WindowState == WindowState.Maximized
             ? Loc.F("{0} x {1} · full screen", width, height)
             : $"{width} x {height}";
@@ -1145,7 +1487,7 @@ public sealed partial class SetupPage : UserControl
     /// to a model that does not implement it cannot be verified. The mode runs in the controller:
     /// it drains the pack to empty and charges it back to full, then clears the flag itself.
     /// </summary>
-    private void RefreshBatteryCalibration()
+    private void RefreshBatteryCalibration(string? overrideStatus = null)
     {
         if (BatteryCalibrationCard is null) return;
 
@@ -1161,11 +1503,16 @@ public sealed partial class SetupPage : UserControl
         BatteryCalibrationCard.Visibility = Visibility.Visible;
         BatteryCalibrationButton.Content = calibration.Active ? Loc.T("Stop calibration") : Loc.T("Start calibration");
         BatteryCalibrationButton.IsEnabled = calibration.Active || onAc;
-        BatteryCalibrationStatus.Text = calibration.Active
+        if (BatteryCalibrationChip is not null)
+        {
+            BatteryCalibrationChip.Text = calibration.Active ? Loc.T("Running") : Loc.T("Not running");
+            BatteryCalibrationChip.SetResourceReference(TextBlock.ForegroundProperty, calibration.Active ? "WarnBrush" : "TextMutedBrush");
+        }
+        BatteryCalibrationStatus.Text = overrideStatus ?? (calibration.Active
             ? Loc.T("Running. The controller stops on its own once the pack is full.")
             : onAc
                 ? Loc.T("Not running. Start it when the machine can be left alone.")
-                : Loc.T("Not running. Plug in the adapter to start a calibration.");
+                : Loc.T("Not running. Plug in the adapter to start a calibration."));
     }
 
     private async void BatteryCalibration_Click(object sender, RoutedEventArgs e)
@@ -1183,8 +1530,9 @@ public sealed partial class SetupPage : UserControl
         BatteryCalibrationButton.IsEnabled = false;
         BatteryCalibrationStatus.Text = calibration.Active ? Loc.T("Stopping...") : Loc.T("Starting...");
         if (!await AcerWmiManager.SetBatteryCalibrationAsync(!calibration.Active))
-            BatteryCalibrationStatus.Text = Loc.T("The controller refused the request.");
-        RefreshBatteryCalibration();
+            RefreshBatteryCalibration(Loc.T("The controller refused the request."));
+        else
+            RefreshBatteryCalibration();
     }
     /// <summary>Power modes the firmware exposes, in Acer's order; matches the mode buttons.</summary>
     private static PowerProfile[] AppProfileChoices() => AcerWmiManager.SupportedProfileChoices().ToArray();
@@ -1209,6 +1557,16 @@ public sealed partial class SetupPage : UserControl
                 NewAppSceneBox.Items.Add(new ComboBoxItem { Content = scene.Name, Tag = scene.Id });
             NewAppSceneBox.SelectedIndex = NewAppSceneBox.Items.Count > 1 ? 1 : 0;
 
+            if (AppRunningBox.Items.Count == 0)
+            {
+                AppRunningBox.Items.Add(new ComboBoxItem
+                {
+                    Content = Loc.T("Choose a running app"),
+                    IsEnabled = false
+                });
+                AppRunningBox.SelectedIndex = 0;
+            }
+
             AppEnabledToggle.IsChecked = AppProfileStore.Enabled;
         }
         finally
@@ -1226,26 +1584,28 @@ public sealed partial class SetupPage : UserControl
 
             if (_appRules.Count == 0)
             {
-                var empty = new TextBlock
+                var emptyText = new TextBlock
                 {
                     Text = Loc.T("No rules yet. Add an app above."),
-                    FontSize = 9.5,
-                    Margin = new Thickness(0, 2, 0, 2)
+                    FontSize = 9,
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center
                 };
-                empty.SetResourceReference(TextBlock.ForegroundProperty, "TextDimBrush");
-                AppProfileList.Children.Add(empty);
+                emptyText.SetResourceReference(TextBlock.ForegroundProperty, "TextDimBrush");
+                var emptyCard = new Border
+                {
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(12, 12, 12, 12),
+                    Child = emptyText
+                };
+                emptyCard.SetResourceReference(Border.CornerRadiusProperty, "DesktopInnerRadius");
+                emptyCard.SetResourceReference(Border.BackgroundProperty, "DesktopBgBrush");
+                emptyCard.SetResourceReference(Border.BorderBrushProperty, "DesktopLineBrush");
+                AppProfileList.Children.Add(emptyCard);
                 return;
             }
 
             for (var index = 0; index < _appRules.Count; index++)
             {
-                if (index > 0)
-                {
-                    var divider = new Border { Height = 1, Margin = new Thickness(0, 6, 0, 6) };
-                    divider.SetResourceReference(Border.BackgroundProperty, "LineBrush");
-                    AppProfileList.Children.Add(divider);
-                }
-
                 AppProfileList.Children.Add(CreateAppRuleRow(_appRules[index], index));
             }
         }
@@ -1257,67 +1617,63 @@ public sealed partial class SetupPage : UserControl
 
     private UIElement CreateAppRuleRow(AppProfileRule rule, int index)
     {
-        // The border is the only cue that the name is editable; a bare label was read as text.
+        // Rounded DesktopTextBox input so the name reads as editable.
         var name = new TextBox
         {
             Text = rule.DisplayName,
-            FontSize = 10,
+            FontSize = 9.5,
             FontWeight = FontWeights.SemiBold,
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(6, 3, 6, 3),
+            Padding = new Thickness(7, 3, 7, 3),
             Tag = index,
-            Width = 280,
+            MinWidth = 140,
+            MaxWidth = 240,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
             ToolTip = Loc.T("Click to rename this rule; the executable stays the same.")
         };
-        name.SetResourceReference(TextBox.ForegroundProperty, "TextPrimaryBrush");
-        name.SetResourceReference(TextBox.BackgroundProperty, "WellBrush");
-        name.SetResourceReference(TextBox.BorderBrushProperty, "LineBrush");
-        name.SetResourceReference(TextBox.CaretBrushProperty, "AccentBrush");
-        name.GotFocus += (_, _) => name.SetResourceReference(TextBox.BorderBrushProperty, "AccentBrush");
+        name.SetResourceReference(FrameworkElement.StyleProperty, "DesktopTextBox");
         name.LostFocus += AppRuleName_LostFocus;
 
         var executable = new TextBlock
         {
             Text = rule.Executable,
-            FontSize = 8.5,
+            FontSize = 8,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 2, 0, 0)
+            Margin = new Thickness(2, 2, 0, 0)
         };
         executable.SetResourceReference(TextBlock.ForegroundProperty, "TextDimBrush");
+        executable.SetResourceReference(TextBlock.FontFamilyProperty, "NumFontFamily");
 
-        var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+        var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         left.Children.Add(name);
         left.Children.Add(executable);
 
         var sceneChoices = SceneChoices();
         var scene = new ComboBox
         {
-            Width = 170,
-            Style = (Style)FindResource("DarkComboBox"),
+            Width = 148,
             Tag = index,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 6, 0),
+            Margin = new Thickness(8, 0, 6, 0),
             ToolTip = Loc.T("Apply a scene while this app runs. The scene carries the mode, fans, sound and any CPU/GPU tuning; the rule itself has none.")
         };
+        scene.SetResourceReference(FrameworkElement.StyleProperty, "DarkComboBox");
         foreach (var (id, label) in sceneChoices)
             scene.Items.Add(new ComboBoxItem { Content = label, Tag = id });
         scene.SelectedIndex = Math.Max(0, sceneChoices.FindIndex(c => c.Id == rule.SceneId));
         scene.SelectionChanged += AppRuleScene_Changed;
 
-
         var remove = new Button
         {
             Content = "\u00d7",
-            Style = (Style)FindResource("DangerButton"),
-            Height = 22,
-            Padding = new Thickness(7, 0, 7, 0),
+            Height = 24,
+            Padding = new Thickness(8, 0, 8, 0),
             Tag = index,
             VerticalAlignment = VerticalAlignment.Center,
             ToolTip = Loc.T("Remove this rule.")
         };
+        remove.SetResourceReference(FrameworkElement.StyleProperty, "DangerButton");
         remove.Click += AppRuleRemove_Click;
 
         var row = new Grid();
@@ -1328,7 +1684,18 @@ public sealed partial class SetupPage : UserControl
         row.Children.Add(left);
         Grid.SetColumn(scene, 1); row.Children.Add(scene);
         Grid.SetColumn(remove, 2); row.Children.Add(remove);
-        return row;
+
+        var card = new Border
+        {
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 7, 10, 7),
+            Margin = new Thickness(0, 0, 0, 6),
+            Child = row
+        };
+        card.SetResourceReference(Border.CornerRadiusProperty, "DesktopInnerRadius");
+        card.SetResourceReference(Border.BackgroundProperty, "DesktopPanelInnerBrush");
+        card.SetResourceReference(Border.BorderBrushProperty, "DesktopLineBrush");
+        return card;
     }
 
     private void AppProfiles_Toggled(object sender, RoutedEventArgs e)
@@ -1361,7 +1728,7 @@ public sealed partial class SetupPage : UserControl
 
     private void AppRuleName_LostFocus(object sender, RoutedEventArgs e)
     {
-        if (sender is TextBox field) field.SetResourceReference(TextBox.BorderBrushProperty, "BorderSubtleBrush");
+        if (sender is TextBox field) field.SetResourceReference(TextBox.BorderBrushProperty, "DesktopLine2Brush");
         if (_appLoading || sender is not TextBox { Tag: int index } box) return;
         if (index < 0 || index >= _appRules.Count) return;
 
@@ -1537,9 +1904,10 @@ public sealed partial class SetupPage : UserControl
 
     // --- setup: sound -------------------------------------------------------------------------
 
-    private sealed record MicRow(Slider Level, TextBlock Percent, CheckBox Mute, CheckBox Keep, TextBlock Status);
+    private sealed record MicRow(Slider Level, TextBlock Percent, CheckBox Mute, CheckBox Keep, TextBlock Status, Border Card, WrapPanel Chips);
 
     private readonly Dictionary<string, MicRow> _micRows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Nitrous.Mvvm.ActionDebouncer> _micPinDebouncers = new(StringComparer.OrdinalIgnoreCase);
     private bool _micLoading;
     private DateTime _micLastRefresh = DateTime.MinValue;
 
@@ -1583,6 +1951,7 @@ public sealed partial class SetupPage : UserControl
                 row.Mute.IsChecked = device.Muted;
                 row.Keep.IsChecked = MicrophoneManager.PinLevel(device.Id) >= 0;
                 row.Status.Text = MicrophoneStatus(device, defaultId);
+                UpdateMicRowBadges(row, device, defaultId);
             }
         }
         finally
@@ -1603,13 +1972,6 @@ public sealed partial class SetupPage : UserControl
 
             for (var index = 0; index < devices.Count; index++)
             {
-                if (index > 0)
-                {
-                    var divider = new Border { Height = 1, Margin = new Thickness(0, 12, 0, 12) };
-                    divider.SetResourceReference(Border.BackgroundProperty, "LineBrush");
-                    MicDeviceList.Children.Add(divider);
-                }
-
                 MicDeviceList.Children.Add(CreateMicrophoneRow(devices[index], defaultId));
             }
 
@@ -1629,106 +1991,165 @@ public sealed partial class SetupPage : UserControl
 
     private UIElement CreateMicrophoneRow(MicrophoneManager.State device, string defaultId)
     {
+        var isDefault = string.Equals(device.Id, defaultId, StringComparison.OrdinalIgnoreCase);
+        var isPinned = MicrophoneManager.PinLevel(device.Id) >= 0;
+
         var name = new TextBlock
         {
             Text = device.Name,
             FontSize = 10.5,
-            FontWeight = FontWeights.Bold,
+            FontWeight = FontWeights.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
         name.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
 
+        var chips = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+
         var status = new TextBlock
         {
             Text = MicrophoneStatus(device, defaultId),
-            FontSize = 9,
+            FontSize = 8.5,
             Margin = new Thickness(0, 3, 0, 0),
             TextWrapping = TextWrapping.Wrap
         };
         status.SetResourceReference(TextBlock.ForegroundProperty, "TextDimBrush");
 
-        var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
-        left.Children.Add(name);
-        left.Children.Add(status);
+        var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+        titleStack.Children.Add(name);
+        titleStack.Children.Add(chips);
+        titleStack.Children.Add(status);
 
         var percent = new TextBlock
         {
             Text = $"{device.Level * 100:0}%",
-            FontSize = 10,
+            FontSize = 16,
             FontWeight = FontWeights.SemiBold,
-            FontFamily = (System.Windows.Media.FontFamily)FindResource("NumFontFamily"),
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 1, 0, 0)
+            VerticalAlignment = VerticalAlignment.Top
         };
         percent.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+        percent.SetResourceReference(TextBlock.FontFamilyProperty, "NumFontFamily");
 
-        var levelLabel = new TextBlock
-        {
-            Text = Loc.T("Input level"),
-            FontSize = 10,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        levelLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
-
-        var levelHeader = new Grid();
-        levelHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        levelHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        levelHeader.Children.Add(levelLabel);
+        var header = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(titleStack);
         Grid.SetColumn(percent, 1);
-        levelHeader.Children.Add(percent);
+        header.Children.Add(percent);
 
         var level = new Slider
         {
             Minimum = 0,
             Maximum = 100,
             Value = Math.Round(device.Level * 100, 1),
-            Style = (Style)FindResource("DiamondSlider"),
             Tag = device.Id,
-            Margin = new Thickness(0, 2, 0, 0)
+            Margin = new Thickness(0, 0, 0, 8)
         };
+        level.SetResourceReference(FrameworkElement.StyleProperty, "DiamondSlider");
         level.ValueChanged += MicrophoneLevel_Changed;
 
         var mute = new CheckBox
         {
-            Style = (Style)FindResource("ToggleSwitch"),
             IsChecked = device.Muted,
             Tag = device.Id,
+            VerticalAlignment = VerticalAlignment.Center,
             ToolTip = Loc.T("Mutes this input at the Windows level.")
         };
+        mute.SetResourceReference(FrameworkElement.StyleProperty, "ToggleSwitch");
         mute.Checked += MicrophoneMute_Toggled;
         mute.Unchecked += MicrophoneMute_Toggled;
 
         var keep = new CheckBox
         {
-            Style = (Style)FindResource("ToggleSwitch"),
-            IsChecked = MicrophoneManager.PinLevel(device.Id) >= 0,
+            IsChecked = isPinned,
             Tag = device.Id,
+            VerticalAlignment = VerticalAlignment.Center,
             ToolTip = Loc.T("Puts this level back if another program moves it, and logs the change.")
         };
+        keep.SetResourceReference(FrameworkElement.StyleProperty, "ToggleSwitch");
         keep.Checked += MicrophoneKeep_Toggled;
         keep.Unchecked += MicrophoneKeep_Toggled;
 
-        var controls = new StackPanel
+        var inputLabel = new TextBlock
         {
-            Width = 300,
+            Text = Loc.T("Input level"),
+            FontSize = 8.5,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        inputLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextDimBrush");
+
+        var toggles = new StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center
         };
-        controls.Children.Add(levelHeader);
-        controls.Children.Add(level);
-        controls.Children.Add(ToggleRow(Loc.T("Mute"), mute));
-        controls.Children.Add(ToggleRow(Loc.T("Keep at this level"), keep));
+        var muteLbl = new TextBlock { Text = Loc.T("Mute"), FontSize = 9, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+        muteLbl.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
+        var keepLbl = new TextBlock { Text = Loc.T("Keep at this level"), FontSize = 9, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 6, 0) };
+        keepLbl.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
+        toggles.Children.Add(muteLbl);
+        toggles.Children.Add(mute);
+        toggles.Children.Add(keepLbl);
+        toggles.Children.Add(keep);
 
-        var row = new Grid();
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.Children.Add(left);
-        Grid.SetColumn(controls, 1);
-        row.Children.Add(controls);
+        var footer = new Grid();
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        footer.Children.Add(inputLabel);
+        Grid.SetColumn(toggles, 1);
+        footer.Children.Add(toggles);
 
-        _micRows[device.Id] = new MicRow(level, percent, mute, keep, status);
-        return row;
+        var body = new StackPanel();
+        body.Children.Add(header);
+        body.Children.Add(level);
+        body.Children.Add(footer);
+
+        var card = new Border
+        {
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 10, 12, 10),
+            Margin = new Thickness(0, 0, 0, 8),
+            Child = body
+        };
+        card.SetResourceReference(Border.CornerRadiusProperty, "DesktopInnerRadius");
+        card.SetResourceReference(Border.BackgroundProperty, "DesktopPanelInnerBrush");
+        card.SetResourceReference(Border.BorderBrushProperty, isPinned ? "AccentDeepBrush" : "DesktopLineBrush");
+
+        var row = new MicRow(level, percent, mute, keep, status, card, chips);
+        _micRows[device.Id] = row;
+        UpdateMicRowBadges(row, device, defaultId);
+        return card;
+    }
+
+    private void UpdateMicRowBadges(MicRow row, MicrophoneManager.State device, string defaultId)
+    {
+        var isDefault = string.Equals(device.Id, defaultId, StringComparison.OrdinalIgnoreCase);
+        var isPinned = MicrophoneManager.PinLevel(device.Id) >= 0;
+        row.Chips.Children.Clear();
+        if (isDefault) row.Chips.Children.Add(BuildMicChip(Loc.T("Default"), "TextMutedBrush", "DesktopLineBrush"));
+        if (isPinned) row.Chips.Children.Add(BuildMicChip(Loc.T("Pinned"), "AccentBrush", "AccentDeepBrush"));
+        if (device.Muted) row.Chips.Children.Add(BuildMicChip(Loc.T("Muted"), "WarnBannerTextBrush", "WarnBannerBorderBrush"));
+        row.Chips.Margin = row.Chips.Children.Count > 0 ? new Thickness(0, 4, 0, 0) : new Thickness(0);
+        row.Card.SetResourceReference(Border.BorderBrushProperty, isPinned ? "AccentDeepBrush" : "DesktopLineBrush");
+        row.Status.Text = MicrophoneStatus(device, defaultId);
+    }
+
+    private static Border BuildMicChip(string text, string fgKey, string borderKey)
+    {
+        var tb = new TextBlock { Text = text, FontSize = 7.5, FontWeight = FontWeights.SemiBold };
+        tb.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        var b = new Border
+        {
+            CornerRadius = new CornerRadius(99),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 1, 6, 1),
+            Margin = new Thickness(0, 0, 5, 2),
+            Child = tb
+        };
+        b.SetResourceReference(Border.BackgroundProperty, "DesktopBgBrush");
+        b.SetResourceReference(Border.BorderBrushProperty, borderKey);
+        return b;
     }
 
     private Grid ToggleRow(string label, CheckBox toggle)
@@ -1770,19 +2191,56 @@ public sealed partial class SetupPage : UserControl
         if (_micLoading || sender is not Slider { Tag: string id } slider) return;
         if (!_micRows.TryGetValue(id, out var row)) return;
 
-        row.Percent.Text = $"{slider.Value:0}%";
         if (!MicrophoneManager.SetLevel(id, slider.Value / 100.0)) return;
 
-        // A moved slider on a pinned device is the new target: the pin follows the user.
+        row.Percent.Text = $"{slider.Value:0}%";
+        if (MicrophoneManager.Read(id) is { } device)
+            UpdateMicRowBadges(row, device, MicrophoneManager.Read()?.Id ?? "");
+
+        // A moved slider on a pinned device is the new target: the pin follows the user, but
+        // debounced per device so a drag does not rewrite the JSON pin on every pixel.
         if (MicrophoneManager.PinLevel(id) >= 0)
-            MicrophoneManager.SavePin(id, slider.Value / 100.0);
+        {
+            var level = slider.Value / 100.0;
+            if (!_micPinDebouncers.TryGetValue(id, out var debouncer))
+            {
+                debouncer = new Nitrous.Mvvm.ActionDebouncer();
+                _micPinDebouncers[id] = debouncer;
+            }
+
+            debouncer.Debounce(300, () =>
+            {
+                MicrophoneManager.SavePin(id, level);
+                try
+                {
+                    slider.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (_micRows.TryGetValue(id, out var pinnedRow) && MicrophoneManager.Read(id) is { } pinned)
+                            UpdateMicRowBadges(pinnedRow, pinned, MicrophoneManager.Read()?.Id ?? "");
+                    }));
+                }
+                catch (InvalidOperationException) { }
+            });
+        }
     }
 
     private void MicrophoneMute_Toggled(object sender, RoutedEventArgs e)
     {
         if (_micLoading || sender is not CheckBox { Tag: string id } check) return;
         if (!MicrophoneManager.SetMute(id, check.IsChecked == true))
+        {
             Logger.Warn("Microphone: the mute switch did not take.");
+            var actual = MicrophoneManager.Read(id);
+            _micLoading = true;
+            try { check.IsChecked = actual?.Muted == true; }
+            finally { _micLoading = false; }
+            if (actual is { } device && _micRows.TryGetValue(id, out var row))
+                UpdateMicRowBadges(row, device, MicrophoneManager.Read()?.Id ?? "");
+            return;
+        }
+
+        if (_micRows.TryGetValue(id, out var okRow) && MicrophoneManager.Read(id) is { } okDevice)
+            UpdateMicRowBadges(okRow, okDevice, MicrophoneManager.Read()?.Id ?? "");
     }
 
     private void MicrophoneKeep_Toggled(object sender, RoutedEventArgs e)
@@ -1802,7 +2260,7 @@ public sealed partial class SetupPage : UserControl
         }
 
         if (MicrophoneManager.Read(id) is { } device)
-            row.Status.Text = MicrophoneStatus(device, MicrophoneManager.Read()?.Id ?? "");
+            UpdateMicRowBadges(row, device, MicrophoneManager.Read()?.Id ?? "");
     }
 
     // --- setup: power -------------------------------------------------------------------------
@@ -1813,38 +2271,57 @@ public sealed partial class SetupPage : UserControl
 
     private void InitializeUsbCharging()
     {
-        // Re-read every time the category opens (the tray can change it), so the list is rebuilt.
-        UsbChargingFloorBox.Items.Clear();
-        foreach (var floor in AcerWmiProtocol.UsbChargingFloors)
-            UsbChargingFloorBox.Items.Add($"{floor}%");
-
-        var state = AcerWmiManager.GetUsbCharging();
-        _usbChargingAvailable = state.HasValue;
-
-        TogUsbCharging.IsEnabled = _usbChargingAvailable;
-        UsbChargingFloorBox.IsEnabled = _usbChargingAvailable;
-
-        if (state is { } current)
+        _usbChargingLoading = true;
+        try
         {
-            _usbChargingFloor = current.Floor ?? 30;
-            TogUsbCharging.IsChecked = current.On;
-            UsbChargingFloorBox.SelectedIndex =
-                Math.Max(0, Array.IndexOf(AcerWmiProtocol.UsbChargingFloors, _usbChargingFloor));
-        }
-        else
-        {
-            UsbChargingFloorBox.SelectedIndex =
-                Math.Max(0, Array.IndexOf(AcerWmiProtocol.UsbChargingFloors, 30));
-            TogUsbCharging.ToolTip =
-                Loc.T("Nitrous cannot reach this setting on this model; the OEM software may still offer it.");
-        }
+            // Re-read every time the category opens (the tray can change it), so the list is rebuilt.
+            UsbChargingFloorBox.Items.Clear();
+            foreach (var floor in AcerWmiProtocol.UsbChargingFloors)
+                UsbChargingFloorBox.Items.Add($"{floor}%");
 
-        _usbChargingLoading = false;
+            var state = AcerWmiManager.GetUsbCharging();
+            _usbChargingAvailable = state.HasValue;
+
+            TogUsbCharging.IsEnabled = _usbChargingAvailable;
+            UsbChargingFloorBox.IsEnabled = _usbChargingAvailable;
+
+            if (state is { } current)
+            {
+                _usbChargingFloor = current.Floor ?? 30;
+                TogUsbCharging.IsChecked = current.On;
+                UsbChargingFloorBox.SelectedIndex =
+                    Math.Max(0, Array.IndexOf(AcerWmiProtocol.UsbChargingFloors, _usbChargingFloor));
+            }
+            else
+            {
+                UsbChargingFloorBox.SelectedIndex =
+                    Math.Max(0, Array.IndexOf(AcerWmiProtocol.UsbChargingFloors, 30));
+                TogUsbCharging.ToolTip =
+                    Loc.T("Nitrous cannot reach this setting on this model; the OEM software may still offer it.");
+            }
+
+            if (UsbFloorWrap is not null)
+            {
+                var floorActive = _usbChargingAvailable && TogUsbCharging.IsChecked == true;
+                UsbFloorWrap.Opacity = floorActive ? 1.0 : 0.38;
+                UsbChargingFloorBox.IsEnabled = floorActive;
+            }
+        }
+        finally
+        {
+            _usbChargingLoading = false;
+        }
     }
 
     private void UsbCharging_Toggled(object sender, RoutedEventArgs e)
     {
         if (_usbChargingLoading || !_usbChargingAvailable) return;
+        if (UsbFloorWrap is not null)
+        {
+            var floorActive = TogUsbCharging.IsChecked == true;
+            UsbFloorWrap.Opacity = floorActive ? 1.0 : 0.38;
+            UsbChargingFloorBox.IsEnabled = floorActive;
+        }
         ApplyUsbCharging();
     }
 
@@ -1877,6 +2354,13 @@ public sealed partial class SetupPage : UserControl
 
     private void SetupNav_Checked(object sender, RoutedEventArgs e) => ShowCategory();
 
+    // Clicking the already-checked tab fires no Checked, so Click re-shows the category (clearing search).
+    private void SetupNav_Click(object sender, RoutedEventArgs e)
+    {
+        if (SetupSearchPanel?.Visibility == Visibility.Visible || (SetupSearchBox?.Text?.Length > 0))
+            ShowCategory();
+    }
+
     /// <summary>
     /// One SETUP category at a time. The Theme category is filled from settings when it opens, not
     /// on every visit to SETUP, because building the preset list and the swatches costs a frame.
@@ -1907,9 +2391,28 @@ public sealed partial class SetupPage : UserControl
         _entrySlidePending = true;
     }
 
+    /// <summary>Slide-direction index in XAML tab order: Power, System, Keyboard, Sound, Theme, About.</summary>
+    internal static int CategorySlideIndex(string category) => category switch
+    {
+        "power" => 0,
+        "system" => 1,
+        "keys" => 2,
+        "sound" => 3,
+        "theme" => 4,
+        _ => 5
+    };
+
     internal void ShowCategory()
     {
         if (SetupPowerPanel is null) return;
+
+        if (SetupSearchBox is not null && (SetupSearchBox.Text?.Length > 0))
+        {
+            _clearingSearch = true;
+            try { SetupSearchBox.Text = ""; }
+            finally { _clearingSearch = false; }
+        }
+        if (SetupSearchPanel is not null) SetupSearchPanel.Visibility = Visibility.Collapsed;
 
         var power = SetupPowerTab.IsChecked == true;
         var system = SetupSystemTab.IsChecked == true;
@@ -1927,26 +2430,13 @@ public sealed partial class SetupPage : UserControl
 
         // The category that just appeared eases in from the direction of travel. Horizontal, to
         // match the page slides: the rail is static, so only the content reads as moving.
-        var category = power ? 0 : system ? 1 : keys ? 2 : theme ? 3 : sound ? 4 : 5;
-        if (SetupCategoryTitle is not null && SetupCategorySub is not null)
-        {
-            (SetupCategoryTitle.Text, SetupCategorySub.Text) = category switch
-            {
-                0 => (Loc.T("POWER"), Loc.T("/ battery & automation")),
-                1 => (Loc.T("SYSTEM"), Loc.T("/ telemetry & diagnostics")),
-                2 => (Loc.T("KEYBOARD"), Loc.T("/ hotkeys & backlight")),
-                3 => (Loc.T("THEME"), Loc.T("/ appearance & overlay")),
-                4 => (Loc.T("SOUND"), Loc.T("/ microphone guard")),
-                _ => (Loc.T("ABOUT"), Loc.T("/ version & links"))
-            };
-        }
+        var category = CategorySlideIndex(power ? "power" : system ? "system" : keys ? "keys" : sound ? "sound" : theme ? "theme" : "about");
         var from = _categoryIndex < 0 || category >= _categoryIndex ? 14 : -14;
         _categoryIndex = category;
 
         if (power) OnPowerShown();
         if (system) RefreshBootLogo();
-        if (keys) RefreshKeyboardTimeout();
-        if (keys) RefreshWindowsKeyLock();
+        if (keys) RefreshKeyboardCategory();
         if (theme) OnThemeShown();
         if (sound) OnSoundShown();
 
@@ -1969,33 +2459,154 @@ public sealed partial class SetupPage : UserControl
 
     /// <summary>A transform, not a fade: 14 px of travel reads as a transition with no layer cost.</summary>
     private static void Slide(FrameworkElement? panel, double from) =>
-        UiTransitions.SlideY(panel, from, 150);
+        UiTransitions.SlideX(panel, from, 150);
+
+    /// <summary>Everything the Keyboard category needs from the hardware, read off the UI thread.</summary>
+    private sealed record KeyboardCategoryProbe(
+        (int Brightness, int TimeoutSeconds)? Controller,
+        bool? FirmwareAutoOff,
+        bool TimeoutViaWmi,
+        bool LightingAvailable,
+        bool Zoned,
+        bool SoundSync,
+        (int Brightness, int TimeoutSeconds)? WmiBrightness,
+        bool StepsReduced,
+        bool ReadbackBlind,
+        IReadOnlyList<int> BrightnessLevels,
+        bool? BacklightIsAcpi,
+        (bool Supported, bool Locked)? WindowsKeyLock);
+
+    private bool _keyboardRefreshInFlight;
+
+    internal bool IsKeyboardRefreshInFlight => _keyboardRefreshInFlight;
 
     /// <summary>
     /// The auto-off lives on the embedded controller, not the lighting controller, so it can be
     /// missing even where the zones work. Probed when the category first opens: the probe opens the
-    /// HID device, which is not something to repeat per visit.
+    /// HID device, which is not something to repeat per visit. The probes block for a second or
+    /// two, so they run on a thread-pool thread and only the control updates come back here;
+    /// a synchronous probe held up the category slide that starts in the same frame.
     /// </summary>
-    private void RefreshKeyboardTimeout()
+    private void RefreshKeyboardCategory()
     {
-        if (_timeoutLoaded) return;
-        _timeoutLoaded = true;
+        if (_keyboardRefreshInFlight) return;
+        _keyboardRefreshInFlight = true;
 
-        _timeoutLoading = true;
+        var firstLoad = !_timeoutLoaded;
+        if (firstLoad)
+        {
+            _timeoutLoaded = true;
+            _timeoutLoading = true;
+            KeyboardTimeoutBox.Items.Clear();
+            foreach (var (name, _) in KeyboardTimeouts)
+                KeyboardTimeoutBox.Items.Add(Loc.T(name));
+            var savedTimeout = SettingsManager.Get("KbBacklightTimeout", 0);
+            var timeoutIndex = Array.FindIndex(KeyboardTimeouts, t => t.Seconds == savedTimeout);
+            KeyboardTimeoutBox.SelectedIndex = timeoutIndex >= 0 ? timeoutIndex : 0;
+            KeyboardTimeoutBox.IsEnabled = false;
+            if (SettingsManager.GetValueNames().Contains("KbTimeoutRefused"))
+                SettingsManager.Delete("KbTimeoutRefused");
+        }
+
+        _ = RefreshKeyboardCategoryAsync(firstLoad);
+    }
+
+    private async Task RefreshKeyboardCategoryAsync(bool firstLoad)
+    {
         try
         {
-            var refused = SettingsManager.Get("KbTimeoutRefused", 0) == 1;
-            var controller = refused ? null : AcerWmiManager.GetKeyboardBacklightTimeout();
-            _timeoutAvailable = controller is not null;
+            var probe = await Task.Run(() => ProbeKeyboardCategory(firstLoad));
+
+            if (firstLoad) ApplyKeyboardTimeout(probe);
+            if (firstLoad) ApplyKeyboardFirmware(probe);
+            ApplyLightHotkeyRows(probe.Zoned, probe.SoundSync);
+            if (probe.WindowsKeyLock is { } winLock) ApplyWindowsKeyLockState(winLock);
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn("Keyboard: could not read the keyboard settings.", ex);
+            if (firstLoad) _timeoutLoading = false;
+        }
+        finally
+        {
+            _keyboardRefreshInFlight = false;
+        }
+    }
+
+    private static KeyboardCategoryProbe ProbeKeyboardCategory(bool firstLoad)
+    {
+        (int Brightness, int TimeoutSeconds)? controller = null;
+        bool? firmware = null;
+        var timeoutViaWmi = false;
+        var timeoutAvailable = false;
+
+        if (firstLoad)
+        {
+            controller = AcerWmiManager.GetKeyboardBacklightTimeout();
+            timeoutAvailable = controller is not null;
 
             // Where there is no EC HID, the same setting is a firmware timeout reachable over
             // APGeAction, and it only offers 30 seconds or never.
-            bool? firmware = null;
-            if (!_timeoutAvailable)
+            if (!timeoutAvailable)
             {
                 firmware = AcerWmiManager.GetKeyboardAutoOff();
-                _timeoutViaWmi = firmware.HasValue;
+                timeoutViaWmi = firmware.HasValue;
             }
+        }
+
+        var lightingAvailable = KeyboardLighting.IsAvailable();
+        var zoned = lightingAvailable &&
+                    AcerCapabilitiesProvider.Current.Smbios.KeyboardColor is not 1;
+        var soundSync = SoundSyncAvailable(zoned);
+
+        (int Brightness, int TimeoutSeconds)? wmiBrightness = null;
+        var stepsReduced = false;
+        var readbackBlind = false;
+        IReadOnlyList<int> brightnessLevels = AcerWmiManager.KeyboardBrightnessLevels;
+        bool? backlightIsAcpi = null;
+
+        if (firstLoad && !lightingAvailable)
+        {
+            wmiBrightness = timeoutAvailable ? null : AcerWmiManager.GetWmiKeyboardBacklight();
+            var brightnessViaWmi = wmiBrightness is not null;
+
+            // Learn which steps this keyboard keeps, once: some take only off/50/100 and silently
+            // discard the rest, so the box and the pulse must not offer levels it ignores.
+            if (brightnessViaWmi)
+                AcerWmiManager.ProbeKeyboardBrightnessLevels();
+
+            stepsReduced = AcerWmiManager.KeyboardBrightnessStepsReduced;
+            readbackBlind = AcerWmiManager.BacklightLevelReadbackBlind;
+            brightnessLevels = AcerWmiManager.KeyboardBrightnessLevels.ToArray();
+
+            var brightnessAvailable = (timeoutAvailable || brightnessViaWmi) &&
+                                      !(brightnessViaWmi && stepsReduced);
+            if (brightnessAvailable)
+                backlightIsAcpi = AcerWmiManager.GetKeyboardBacklightPath() == AcerWmiManager.KeyboardBacklightPath.Wmi;
+        }
+
+        (bool Supported, bool Locked)? windowsKeyLock = null;
+        try
+        {
+            windowsKeyLock = AcerWmiManager.GetWindowsKeyLock();
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn("Windows key lock: could not read the setting.", ex);
+        }
+
+        return new KeyboardCategoryProbe(
+            controller, firmware, timeoutViaWmi, lightingAvailable, zoned, soundSync,
+            wmiBrightness, stepsReduced, readbackBlind, brightnessLevels, backlightIsAcpi, windowsKeyLock);
+    }
+
+    private void ApplyKeyboardTimeout(KeyboardCategoryProbe probe)
+    {
+        _timeoutLoading = true;
+        try
+        {
+            _timeoutAvailable = probe.Controller is not null;
+            _timeoutViaWmi = probe.TimeoutViaWmi;
 
             var usable = _timeoutAvailable || _timeoutViaWmi;
             var offered = _timeoutViaWmi ? KeyboardTimeouts.Take(2).ToArray() : KeyboardTimeouts;
@@ -2007,12 +2618,12 @@ public sealed partial class SetupPage : UserControl
             // The controller is the truth: NitroSense or a firmware reset can change the auto-off
             // without Nitrous knowing, and showing the saved value would claim a state it is not in.
             var saved = SettingsManager.Get("KbBacklightTimeout", 0);
-            if (controller is { } reported &&
+            if (probe.Controller is { } reported &&
                 Array.Exists(KeyboardTimeouts, t => t.Seconds == reported.TimeoutSeconds))
             {
                 saved = reported.TimeoutSeconds;
             }
-            else if (firmware is { } on)
+            else if (probe.FirmwareAutoOff is { } on)
             {
                 saved = on ? 30 : 0;
             }
@@ -2028,8 +2639,43 @@ public sealed partial class SetupPage : UserControl
         {
             _timeoutLoading = false;
         }
+    }
 
-        RefreshKeyboardFirmware();
+    /// <summary>Whether the keyboard has RGB zones, which screen sync and effects need (mirrors the tray).</summary>
+    private static bool LightingZoned() =>
+        KeyboardLighting.IsAvailable() &&
+        AcerCapabilitiesProvider.Current.Smbios.KeyboardColor is not 1;
+
+    /// <summary>Whether sound sync has a path: RGB zones or a backlight with all five steps (mirrors the tray).</summary>
+    private static bool SoundSyncAvailable() => SoundSyncAvailable(LightingZoned());
+
+    private static bool SoundSyncAvailable(bool zoned)
+    {
+        if (zoned) return true;
+
+        var path = AcerWmiManager.GetKeyboardBacklightPath();
+        if (path == AcerWmiManager.KeyboardBacklightPath.None) return false;
+
+        AcerWmiManager.LoadKeyboardBrightnessLevels();
+        return path != AcerWmiManager.KeyboardBacklightPath.Wmi
+            || !AcerWmiManager.KeyboardBrightnessStepsReduced;
+    }
+
+    /// <summary>The tray never registers these hotkeys where sync/effects cannot work, so hide their rows too.</summary>
+    internal void RefreshLightHotkeyRows()
+    {
+        if (HotkeyScreenSyncRow is null || HotkeySoundSyncRow is null || HotkeyNextEffectRow is null) return;
+
+        ApplyLightHotkeyRows(LightingZoned(), SoundSyncAvailable());
+    }
+
+    private void ApplyLightHotkeyRows(bool zoned, bool soundSync)
+    {
+        if (HotkeyScreenSyncRow is null || HotkeySoundSyncRow is null || HotkeyNextEffectRow is null) return;
+
+        HotkeyScreenSyncRow.Visibility = zoned ? Visibility.Visible : Visibility.Collapsed;
+        HotkeyNextEffectRow.Visibility = zoned ? Visibility.Visible : Visibility.Collapsed;
+        HotkeySoundSyncRow.Visibility = soundSync ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>
@@ -2037,20 +2683,14 @@ public sealed partial class SetupPage : UserControl
     /// HID keeps the level on the newer units, APGeAction on the WMI-only ones. Keyboards with a
     /// controller have both on the LIGHT page, so this stays collapsed there.
     /// </summary>
-    private void RefreshKeyboardFirmware()
+    private void ApplyKeyboardFirmware(KeyboardCategoryProbe probe)
     {
-        if (KeyboardLighting.IsAvailable()) return;
+        if (probe.LightingAvailable) return;
 
-        var wmiBrightness = _timeoutAvailable ? null : AcerWmiManager.GetWmiKeyboardBacklight();
-        _brightnessViaWmi = wmiBrightness is not null;
-
-        // Learn which steps this keyboard keeps, once: some take only off/50/100 and silently
-        // discard the rest, so the box and the pulse must not offer levels it ignores.
-        if (_brightnessViaWmi)
-            AcerWmiManager.ProbeKeyboardBrightnessLevels();
+        _brightnessViaWmi = probe.WmiBrightness is not null;
 
         _brightnessAvailable = (_timeoutAvailable || _brightnessViaWmi) &&
-            !(_brightnessViaWmi && AcerWmiManager.KeyboardBrightnessStepsReduced);
+            !(_brightnessViaWmi && probe.StepsReduced);
 
         KeyboardFirmwareCard.Visibility = _brightnessAvailable ? Visibility.Visible : Visibility.Collapsed;
         if (!_brightnessAvailable) return;
@@ -2059,16 +2699,16 @@ public sealed partial class SetupPage : UserControl
         try
         {
             var saved = SettingsManager.Get("KbBrightLevel", 100);
-            if (_brightnessViaWmi && !AcerWmiManager.BacklightLevelReadbackBlind &&
-                wmiBrightness is { } reported &&
-                AcerWmiManager.KeyboardBrightnessLevels.Contains(reported.Brightness))
+            if (_brightnessViaWmi && !probe.ReadbackBlind &&
+                probe.WmiBrightness is { } reported &&
+                probe.BrightnessLevels.Contains(reported.Brightness))
             {
                 saved = reported.Brightness;
             }
 
-            _brightnessLevel = AcerWmiManager.NearestKeyboardBrightness(saved);
+            _brightnessLevel = probe.BrightnessLevels.MinBy(level => Math.Abs(level - saved));
 
-            var levels = AcerWmiManager.KeyboardBrightnessLevels;
+            var levels = probe.BrightnessLevels;
             KeyboardBrightnessBox.Items.Clear();
             foreach (var level in levels)
                 KeyboardBrightnessBox.Items.Add(level == 0 ? Loc.T("Off") : $"{level}%");
@@ -2085,6 +2725,7 @@ public sealed partial class SetupPage : UserControl
                              StringComparison.OrdinalIgnoreCase);
 
             TogBrightnessSync.IsChecked = syncOn;
+            TogBrightnessAtStartup.IsChecked = SettingsManager.Get("KbBrightStartup", 0) == 1;
 
             var mode = SettingsManager.Get("KbBrightSyncMode", LightingSync.SoundModeVibe);
             BrightnessSyncModeBox.SelectedIndex =
@@ -2101,6 +2742,7 @@ public sealed partial class SetupPage : UserControl
             _brightnessSyncUpdating = false;
         }
 
+        if (probe.BacklightIsAcpi is { } backlightIsAcpi) _brightnessBacklightIsAcpi = backlightIsAcpi;
         UpdateBrightnessSyncUi();
     }
 
@@ -2121,6 +2763,12 @@ public sealed partial class SetupPage : UserControl
 
         KeyboardBrightnessStatus.Text = Loc.T("Brightness refused");
         KeyboardBrightnessStatus.Visibility = Visibility.Visible;
+    }
+
+    private void BrightnessStartup_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_brightnessSyncUpdating) return;
+        SettingsManager.Save("KbBrightStartup", TogBrightnessAtStartup.IsChecked == true ? 1 : 0);
     }
 
     /// <summary>
@@ -2201,7 +2849,8 @@ public sealed partial class SetupPage : UserControl
         if (_timeoutLoading || KeyboardTimeoutBox.SelectedIndex < 0) return;
 
         var seconds = KeyboardTimeouts[KeyboardTimeoutBox.SelectedIndex].Seconds;
-        SettingsManager.Save("KbBacklightTimeout", seconds);
+        var previous = SettingsManager.Get("KbBacklightTimeout", 0);
+        if (!Array.Exists(KeyboardTimeouts, t => t.Seconds == previous)) previous = 0;
 
         if (!_timeoutAvailable)
         {
@@ -2209,16 +2858,26 @@ public sealed partial class SetupPage : UserControl
 
             // This model keeps the setting as a firmware timeout over APGeAction, which only offers
             // 30 seconds or never. The write is read back, so a refusal is reported, not claimed.
-            if (AcerWmiManager.SetKeyboardAutoOff(seconds != 0)) KeyboardTimeoutStatus.Visibility = Visibility.Collapsed;
-            else ShowTimeoutStatus(Loc.T("Auto-off refused"));
+            if (AcerWmiManager.SetKeyboardAutoOff(seconds != 0, _brightnessAvailable ? _brightnessLevel : null))
+            {
+                SettingsManager.Save("KbBacklightTimeout", seconds);
+                KeyboardTimeoutStatus.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                ShowTimeoutStatus(Loc.T("Auto-off refused"));
+                RestoreKeyboardTimeoutSelection(null, previous);
+            }
             return;
         }
 
         try
         {
-            if (!AcerWmiManager.SetKeyboardBacklightTimeout(seconds))
+            if (!AcerWmiManager.SetKeyboardBacklightTimeout(
+                    seconds, _brightnessAvailable ? _brightnessLevel : null))
             {
                 ShowTimeoutStatus(Loc.T("Auto-off refused"));
+                RestoreKeyboardTimeoutSelection(null, previous);
                 return;
             }
 
@@ -2227,17 +2886,39 @@ public sealed partial class SetupPage : UserControl
             var applied = await ReadKeyboardTimeoutAsync(seconds);
             if (applied is { } state && state.TimeoutSeconds == seconds)
             {
+                SettingsManager.Save("KbBacklightTimeout", seconds);
                 KeyboardTimeoutStatus.Visibility = Visibility.Collapsed;
                 return;
             }
 
+            if (applied is { } reported)
+                Logger.Warn($"Keyboard: auto-off write mismatch: attempted {seconds}s, controller reports {reported.TimeoutSeconds}s.");
+            else
+                Logger.Warn("Keyboard: could not read the auto-off back.");
+
             ShowTimeoutStatus(Loc.T("This controller did not store the value."));
+            RestoreKeyboardTimeoutSelection(applied?.TimeoutSeconds, previous);
         }
         catch (Exception ex)
         {
             Logger.Warn("Keyboard: the auto-off could not be applied.", ex);
             ShowTimeoutStatus(Loc.T("Auto-off failed. See the log."));
+            RestoreKeyboardTimeoutSelection(null, previous);
         }
+    }
+
+    private void RestoreKeyboardTimeoutSelection(int? reportedSeconds, int previousSeconds)
+    {
+        var target = reportedSeconds is { } reported &&
+            Array.Exists(KeyboardTimeouts, t => t.Seconds == reported)
+                ? reported
+                : previousSeconds;
+        var index = Array.FindIndex(KeyboardTimeouts, t => t.Seconds == target);
+        if (index < 0 || index >= KeyboardTimeoutBox.Items.Count) index = 0;
+
+        _timeoutLoading = true;
+        try { KeyboardTimeoutBox.SelectedIndex = index; }
+        finally { _timeoutLoading = false; }
     }
 
     private static async Task<(int Brightness, int TimeoutSeconds)?> ReadKeyboardTimeoutAsync(int wanted)
@@ -2348,6 +3029,7 @@ public sealed partial class SetupPage : UserControl
     private bool _windowsKeyLockLoading = true;
     private bool _windowsKeyLockBusy;
     private bool _windowsKeyLockAvailable;
+    private bool _windowsKeyLockRefreshInFlight;
 
     private void InitializeWindowsKeyLock()
     {
@@ -2375,14 +3057,25 @@ public sealed partial class SetupPage : UserControl
 
     private void RefreshWindowsKeyLock()
     {
-        if (_windowsKeyLockBusy) return;
+        if (_windowsKeyLockBusy || _windowsKeyLockRefreshInFlight) return;
+        _windowsKeyLockRefreshInFlight = true;
+        _ = RefreshWindowsKeyLockAsync();
+    }
+
+    private async Task RefreshWindowsKeyLockAsync()
+    {
         try
         {
-            if (AcerWmiManager.GetWindowsKeyLock() is { } state) ApplyWindowsKeyLockState(state);
+            var state = await Task.Run(() => AcerWmiManager.GetWindowsKeyLock());
+            if (state is { } reported) ApplyWindowsKeyLockState(reported);
         }
         catch (Exception ex)
         {
             Logger.Warn("Windows key lock: could not read the setting.", ex);
+        }
+        finally
+        {
+            _windowsKeyLockRefreshInFlight = false;
         }
     }
 

@@ -1276,16 +1276,52 @@
 
 						</Grid>
 					</Border>
-					<!-- One category at a time; the same tab strip the LIGHT page uses. -->
-					<Border Grid.Row="1" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="{DynamicResource SurfaceCornerRadius}" Padding="3" Margin="0,0,0,10" ui:SlidingTrack.Mode="BottomBar">
+					<!-- One category at a time; underline highlight matches the main bottom navigation. -->
+					<Border Grid.Row="1" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="{DynamicResource SurfaceCornerRadius}" Padding="3,2,3,0" Margin="0,0,0,10" ui:SlidingTrack.Mode="BottomBar">
 						<Border.Resources>
-							<Style x:Key="SetupTabStyle" TargetType="RadioButton" BasedOn="{StaticResource ActionButtonStyle}">
+							<Style x:Key="SetupTabStyle" TargetType="RadioButton">
 								<!-- Six localized categories in 375 px: 8.5 with tighter padding keeps the labels apart. -->
-								<Setter Property="Padding" Value="2,1"/>
+								<Setter Property="Background" Value="Transparent"/>
+								<Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/>
 								<Setter Property="FontSize" Value="8.5"/>
+								<Setter Property="FontWeight" Value="SemiBold"/>
+								<Setter Property="Padding" Value="2,0,2,2"/>
+								<Setter Property="Cursor" Value="Hand"/>
+								<Setter Property="Template">
+									<Setter.Value>
+										<ControlTemplate TargetType="RadioButton">
+											<Border x:Name="MainBorder" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource ChipCornerRadius}" Padding="{TemplateBinding Padding}" Margin="0,1,0,2" SnapsToDevicePixels="True">
+												<TextBlock Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+											</Border>
+											<ControlTemplate.Triggers>
+												<Trigger Property="IsMouseOver" Value="True">
+													<Setter TargetName="MainBorder" Property="Background" Value="{DynamicResource SurfaceHoverBrush}"/>
+													<Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+												</Trigger>
+												<Trigger Property="IsChecked" Value="True">
+													<Setter TargetName="MainBorder" Property="Background" Value="Transparent"/>
+													<Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+													<Setter Property="FontWeight" Value="Bold"/>
+												</Trigger>
+												<MultiTrigger>
+													<MultiTrigger.Conditions>
+														<Condition Property="IsChecked" Value="True"/>
+														<Condition Property="IsMouseOver" Value="True"/>
+													</MultiTrigger.Conditions>
+													<Setter TargetName="MainBorder" Property="Background" Value="{DynamicResource SurfaceHoverBrush}"/>
+													<Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+												</MultiTrigger>
+												<Trigger Property="IsEnabled" Value="False">
+													<Setter Property="Opacity" Value="0.3"/>
+													<Setter Property="Cursor" Value="Arrow"/>
+												</Trigger>
+											</ControlTemplate.Triggers>
+										</ControlTemplate>
+									</Setter.Value>
+								</Setter>
 							</Style>
 						</Border.Resources>
-						<UniformGrid Rows="1" Height="32">
+						<UniformGrid Rows="1" Height="34">
 							<RadioButton x:Name="SetupPowerTab" TabIndex="0" GroupName="Setup" Content="{loc:Tr S0049}" ToolTip="{loc:Tr S0050}" IsChecked="True" Style="{StaticResource SetupTabStyle}" Checked="SetupTab_Checked"/>
 							<RadioButton x:Name="SetupSystemTab" TabIndex="1" GroupName="Setup" Content="{loc:Tr S0051}" ToolTip="{loc:Tr S0052}" Style="{StaticResource SetupTabStyle}" Checked="SetupTab_Checked"/>
 							<RadioButton x:Name="SetupKeyboardTab" TabIndex="2" GroupName="Setup" Content="{loc:Tr S0053}" ToolTip="{loc:Tr S0054}" Style="{StaticResource SetupTabStyle}" Checked="SetupTab_Checked"/>
@@ -1329,6 +1365,20 @@
 			                            </Grid>
 										<TextBlock Text="{Binding ChargeLimitStatus}" Style="{StaticResource CardStatusStyle}"
 										           Foreground="{DynamicResource TextDimBrush}" FontSize="9" TextWrapping="Wrap" Margin="0,4,0,0"/>
+										<StackPanel Margin="0,8,0,0" Visibility="{Binding ChargeLimit, Converter={StaticResource BoolToVis}}">
+											<Button x:Name="ChargeOnceButton" Content="{Binding ChargeOnceButtonText}" Style="{StaticResource SetupActionButtonStyle}" HorizontalAlignment="Left" Click="ChargeOnce_Click" ToolTip="{Binding ChargeOnceToolTip}"/>
+											<TextBlock Text="{Binding ChargeOnceStatus}" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,6,0,0">
+												<TextBlock.Style>
+													<Style TargetType="TextBlock">
+														<Style.Triggers>
+															<DataTrigger Binding="{Binding ChargeOnceStatus}" Value="">
+																<Setter Property="Visibility" Value="Collapsed"/>
+															</DataTrigger>
+														</Style.Triggers>
+													</Style>
+												</TextBlock.Style>
+											</TextBlock>
+										</StackPanel>
 										<Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,10,0,10"/>
 										<Grid>
 											<Grid.ColumnDefinitions>
@@ -1780,6 +1830,18 @@
 												<TextBlock x:Name="KeyboardBrightnessStatus" Style="{StaticResource CardStatusStyle}" Foreground="{DynamicResource TextDimBrush}" FontSize="9" Margin="0,4,0,0" TextWrapping="Wrap"/>
 											</StackPanel>
 											<ComboBox Grid.Column="1" x:Name="KeyboardBrightnessBox" ToolTipService.ShowOnDisabled="True" Width="130" VerticalAlignment="Center" Style="{StaticResource CompactComboBoxStyle}" SelectionChanged="KeyboardBrightness_Changed"/>
+										</Grid>
+										<Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,10,0,0"/>
+										<Grid Margin="0,10,0,0">
+											<Grid.ColumnDefinitions>
+												<ColumnDefinition Width="*"/>
+												<ColumnDefinition Width="Auto"/>
+											</Grid.ColumnDefinitions>
+											<StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+												<TextBlock Text="{loc:Tr S0782}" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Bold" FontSize="12" TextWrapping="Wrap"/>
+												<TextBlock Text="{loc:Tr S0783}" Foreground="{DynamicResource TextMutedBrush}" FontSize="10.5" TextWrapping="Wrap"/>
+											</StackPanel>
+											<CheckBox Grid.Column="1" x:Name="TogBrightnessAtStartup" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource ModernToggleStyle}" Checked="BrightnessStartup_Toggled" Unchecked="BrightnessStartup_Toggled"/>
 										</Grid>
 										<Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,10,0,0"/>
 										<Grid Margin="0,10,0,0">
@@ -3035,6 +3097,7 @@
 										          VerticalAlignment="Center" Checked="CompactSceneCpu_Changed" Unchecked="CompactSceneCpu_Changed"/>
 								</Grid>
 								<TextBlock x:Name="CompactSceneCpuInherit" Foreground="{DynamicResource TextDimBrush}" FontSize="9" TextWrapping="Wrap" Margin="0,2,0,0"/>
+								<TextBlock x:Name="CompactSceneCpuNote" Text="{loc:Tr S0785}" Foreground="{DynamicResource TextDimBrush}" FontSize="9" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed"/>
 								<StackPanel x:Name="CompactSceneCpuFields" Visibility="Collapsed" Margin="0,6,0,8">
 									<TextBlock Text="{loc:Tr S0349}" Foreground="{DynamicResource TextMutedBrush}" FontSize="9"/>
 									<ComboBox x:Name="CompactSceneCpuBoostBox" Margin="0,3,0,0" Style="{StaticResource CompactComboBoxStyle}"/>

@@ -114,6 +114,10 @@ internal static class FirmwareEvents
                 try { TouchpadChanged?.Invoke(enabled); }
                 catch (Exception ex) { Logger.Warn("Firmware event: touchpad handler failed.", ex); }
             }
+            else
+            {
+                Logger.Info($"Firmware event: unhandled detail {FormatDetail(detail)}.");
+            }
         }
         finally
         {
@@ -122,16 +126,19 @@ internal static class FirmwareEvents
         }
     }
 
+    internal static string FormatDetail(byte[]? detail) =>
+        detail is null ? "null" : Convert.ToHexString(detail.AsSpan(0, Math.Min(detail.Length, 16)));
+
     /// <summary>Kind 7 with value 4 or 5 is the Mode key; anything else is another event.</summary>
     internal static bool IsModeKey(byte[]? detail) =>
         detail is { Length: >= 2 } && detail[0] == ModeKeyKind && detail[1] is 4 or 5;
 
-    /// <summary>Kind 1, value 0x82, state 0 or 1 is the touchpad hotkey.</summary>
+    /// <summary>Kind 1, value 0x82, state 0/1/2 is the touchpad hotkey. Enable is measured as 1 (AN16S-61) and 2 (ANV15-52); 0 is disabled.</summary>
     internal static bool TryTouchpadState(byte[]? detail, out bool enabled)
     {
-        if (detail is { Length: >= 3 } && detail[0] == 1 && detail[1] == 0x82 && detail[2] is 0 or 1)
+        if (detail is { Length: >= 3 } && detail[0] == 1 && detail[1] == 0x82 && detail[2] is 0 or 1 or 2)
         {
-            enabled = detail[2] == 1;
+            enabled = detail[2] != 0;
             return true;
         }
 
@@ -141,11 +148,15 @@ internal static class FirmwareEvents
 
     private static void OnStopped(object sender, StoppedEventArgs e)
     {
+        ManagementEventWatcher? stopped;
         lock (Gate)
         {
             if (_stopping) return;
+            stopped = _watcher;
             _watcher = null;
         }
+
+        try { stopped?.Dispose(); } catch { }
 
         _ = Task.Delay(RestartDelay).ContinueWith(_ =>
         {

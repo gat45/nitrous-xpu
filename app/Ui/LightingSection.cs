@@ -4,6 +4,7 @@ using System.Linq;
 using Nitrous.Diagnostics;
 using Nitrous.Enums;
 using Nitrous.Localization;
+using System.Windows.Threading;
 using Nitrous.Managers;
 
 namespace Nitrous.Ui;
@@ -20,6 +21,13 @@ namespace Nitrous.Ui;
 internal sealed class LightingSection
 {
     public const int LogoMaxSpeed = 5;
+
+    /// <summary>Debounce for the auto-off re-arm, mirroring the compact dashboard's 600 ms timer.</summary>
+    internal const int AutoOffRearmDelayMs = 600;
+
+    /// <summary>True when a lighting write should re-arm the EC auto-off countdown.</summary>
+    internal static bool ShouldRearmAutoOff(bool timeoutAvailable, int timeoutSeconds) =>
+        timeoutAvailable && timeoutSeconds > 0;
 
     /// <summary>Five global steps, matched pairs: keyboard 1/3/5/7/9 with the lid 1/2/3/4/5.</summary>
     public static int KeyboardSpeedFor(int step) => Math.Clamp(((step - 1) * 2) + 1, 1, 9);
@@ -48,7 +56,19 @@ internal sealed class LightingSection
         ("Neon", KeyboardEffect.Neon)
     ];
 
+    /// <summary>The display name saved for an effect (Ripple/Snake/Disco, not the enum's Shifting/Meteor/Twinkling).</summary>
+    public static string EffectName(KeyboardEffect effect) =>
+        AllEffects.FirstOrDefault(e => e.Effect == effect).Name ?? effect.ToString();
+
     private readonly List<KeyboardColor> _zones = new(4);
+
+    // The auto-off lives on the EC (AcerWmiManager.Get/SetKeyboardBacklightTimeout); a lighting
+    // write switches the backlight on but only a write carrying the timeout re-arms its countdown.
+    private bool _timeoutAvailable;
+    private DispatcherTimer? _rearmTimer;
+    private int _pendingRearmBrightness = 100;
+
+    public bool TimeoutAvailable => _timeoutAvailable;
 
     public bool Available { get; private set; }
     public bool Zoned { get; private set; }
@@ -95,17 +115,37 @@ internal sealed class LightingSection
         EffectChoices = AllEffects
             .Where(e => e.Effect == KeyboardEffect.Static || KeyboardLighting.SupportsEffect(e.Effect))
             .ToArray();
-        LogoAvailable = SettingsManager.Get("KbLogoAvailable", -1) == 1;
+        LogoAvailable = KeyboardLighting.HasLidDevice && SettingsManager.Get("KbLogoAvailable", -1) == 1;
+        _timeoutAvailable = AcerWmiManager.GetKeyboardBacklightTimeout() is not null;
         Status = string.Empty;
     }
 
     // --- area: keyboard ----------------------------------------------------------------------
 
-    public KeyboardColor Zone(int index) => _zones[Math.Clamp(index, 0, _zones.Count - 1)];
+    public KeyboardColor Zone(int index) =>
+        _zones.Count == 0 ? KeyboardColor.FromHex("#B388FF") : _zones[Math.Clamp(index, 0, _zones.Count - 1)];
 
     public bool SetZone(int index, KeyboardColor colour, int brightness)
     {
+        if (!PersistZone(index, colour)) return false;
+
+        return ApplyZones(brightness);
+    }
+
+    /// <summary>Sets every zone to one colour with a single hardware write (not one per zone).</summary>
+    public bool SetAllZones(KeyboardColor colour, int brightness)
+    {
         if (!Available) return false;
+        for (var i = 0; i < _zones.Count; i++)
+            if (!PersistZone(i, colour)) return false;
+
+        return ApplyZones(brightness);
+    }
+
+    /// <summary>Saves a zone colour without writing hardware, e.g. while sync owns the LEDs.</summary>
+    public bool PersistZone(int index, KeyboardColor colour)
+    {
+        if (!Available || _zones.Count == 0) return false;
 
         // A single-colour keyboard has one zone: keep all four in step so the preview cannot lie.
         if (!Zoned)
@@ -122,46 +162,52 @@ internal sealed class LightingSection
             SettingsManager.Save($"KbZone{index + 1}", colour.ToHex());
         }
 
-        return ApplyZones(brightness);
+        return true;
     }
 
     public bool ApplyZones(int brightness)
     {
         if (!Available) return false;
 
+        bool applied;
         try
         {
-            var applied = KeyboardLighting.SetZoneColors(_zones, brightness);
+            applied = KeyboardLighting.SetZoneColors(_zones, brightness);
             Status = applied ? string.Empty : Loc.T("The keyboard refused the change.");
-            SettingsManager.Save("KbEquipmentSource", "Area");
-            return applied;
+            SettingsManager.Save("KbLightingSource", "Area");
         }
         catch (Exception ex)
         {
             Logger.Warn("Keyboard: the zone colours could not be written.", ex);
             Status = Loc.T("Lighting change failed.");
-            return false;
+            applied = false;
         }
+
+        ScheduleAutoOffRearm(brightness);
+        return applied;
     }
 
     public bool ApplyEffect(KeyboardEffect effect, int brightness, int speed)
     {
         if (!Available) return false;
 
+        bool applied;
         try
         {
-            var applied = KeyboardLighting.SetEffect(effect, brightness, speed, leftwards: false, _zones[0]);
+            applied = KeyboardLighting.SetEffect(effect, brightness, speed, leftwards: false, _zones[0]);
             Status = applied ? string.Empty : Loc.T("The keyboard refused the change.");
-            SettingsManager.Save("KbEffect", effect.ToString());
-            SettingsManager.Save("KbEquipmentSource", "Area");
-            return applied;
+            SettingsManager.Save("KbEffect", EffectName(effect));
+            SettingsManager.Save("KbLightingSource", "Area");
         }
         catch (Exception ex)
         {
             Logger.Warn("Keyboard: the effect could not be written.", ex);
             Status = Loc.T("Lighting change failed.");
-            return false;
+            applied = false;
         }
+
+        ScheduleAutoOffRearm(brightness);
+        return applied;
     }
 
     // --- global ------------------------------------------------------------------------------
@@ -174,6 +220,7 @@ internal sealed class LightingSection
     {
         if (!Available) return false;
 
+        bool appliedAll;
         try
         {
             var keyboardSpeed = KeyboardSpeedFor(step);
@@ -192,19 +239,22 @@ internal sealed class LightingSection
             }
 
             Status = keyboardApplied && logoApplied ? string.Empty : Loc.T("A device refused the change.");
-            SettingsManager.Save("KbGlobal_Effect", effect.ToString());
+            SettingsManager.Save("KbGlobal_Effect", EffectName(effect));
             SettingsManager.Save("KbGlobal_Color", colour.ToHex());
             SettingsManager.Save("KbGlobal_Brightness", brightness);
             SettingsManager.Save("KbGlobal_Speed", Math.Clamp(step, 1, LogoMaxSpeed));
             SettingsManager.Save("KbLightingSource", "Global");
-            return keyboardApplied && logoApplied;
+            appliedAll = keyboardApplied && logoApplied;
         }
         catch (Exception ex)
         {
             Logger.Warn("Keyboard: the global preset could not be written.", ex);
             Status = Loc.T("Lighting change failed.");
-            return false;
+            appliedAll = false;
         }
+
+        ScheduleAutoOffRearm(brightness);
+        return appliedAll;
     }
 
     /// <summary>Static keeps the picker; Breathing and Neon cycle their own palette.</summary>
@@ -229,7 +279,7 @@ internal sealed class LightingSection
                 leftwards: false, colour, AcerKeyboard.LidDevice);
 
             Status = applied ? string.Empty : Loc.T("The cover logo refused the change.");
-            SettingsManager.Save("KbLogo_Effect", effect.ToString());
+            SettingsManager.Save("KbLogo_Effect", EffectName(effect));
             SettingsManager.Save("KbLogo_Color", colour.ToHex());
             SettingsManager.Save("KbLogo_Brightness", brightness);
             SettingsManager.Save("KbLogo_Speed", Math.Clamp(speed, 1, LogoMaxSpeed));
@@ -242,6 +292,71 @@ internal sealed class LightingSection
             Status = Loc.T("Cover-logo change failed.");
             return false;
         }
+    }
+
+    /// <summary>Debounced re-arm of the EC auto-off after a keyboard lighting write (not ApplyLogo).</summary>
+    private void ScheduleAutoOffRearm(int brightness)
+    {
+        if (!_timeoutAvailable) return;
+        _pendingRearmBrightness = brightness;
+        _rearmTimer ??= CreateRearmTimer();
+        _rearmTimer.Stop();
+        _rearmTimer.Start();
+    }
+
+    private DispatcherTimer CreateRearmTimer()
+    {
+        var timer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(AutoOffRearmDelayMs)
+        };
+        timer.Tick += (_, _) => RearmKeyboardAutoOff();
+        return timer;
+    }
+
+    private void RearmKeyboardAutoOff()
+    {
+        _rearmTimer?.Stop();
+        var seconds = SettingsManager.Get("KbBacklightTimeout", 0);
+        if (!ShouldRearmAutoOff(_timeoutAvailable, seconds)) return;
+
+        try
+        {
+            if (AcerWmiManager.SetKeyboardBacklightTimeout(seconds, _pendingRearmBrightness))
+                Logger.Info($"Keyboard: auto-off re-armed for {seconds}s at {_pendingRearmBrightness}% after a lighting change.");
+            else
+                Logger.Warn("Keyboard: could not re-arm the auto-off after a lighting change.");
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn("Keyboard: could not re-arm the auto-off.", ex);
+        }
+    }
+
+    // Settings-only saves for while sync owns the LEDs: the tray worker reads these live, so a
+    // firmware write here would only be overwritten by the next sync frame.
+    public void SaveEffectSettings(KeyboardEffect effect)
+    {
+        SettingsManager.Save("KbEffect", EffectName(effect));
+        SettingsManager.Save("KbLightingSource", "Area");
+    }
+
+    public void SaveGlobalSettings(KeyboardEffect effect, KeyboardColor colour, int brightness, int step)
+    {
+        SettingsManager.Save("KbGlobal_Effect", EffectName(effect));
+        SettingsManager.Save("KbGlobal_Color", colour.ToHex());
+        SettingsManager.Save("KbGlobal_Brightness", brightness);
+        SettingsManager.Save("KbGlobal_Speed", Math.Clamp(step, 1, LogoMaxSpeed));
+        SettingsManager.Save("KbLightingSource", "Global");
+    }
+
+    public void SaveLogoSettings(KeyboardEffect effect, KeyboardColor colour, int brightness, int speed)
+    {
+        SettingsManager.Save("KbLogo_Effect", EffectName(effect));
+        SettingsManager.Save("KbLogo_Color", colour.ToHex());
+        SettingsManager.Save("KbLogo_Brightness", brightness);
+        SettingsManager.Save("KbLogo_Speed", Math.Clamp(speed, 1, LogoMaxSpeed));
+        SettingsManager.Save("KbLightingSource", "Area");
     }
 
     // --- sync and flash (settings the tray worker honours) -----------------------------------

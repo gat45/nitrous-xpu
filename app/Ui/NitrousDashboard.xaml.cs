@@ -238,6 +238,9 @@ public sealed partial class NitrousDashboard : Window
     {
         if (e.Mode is not (PowerModes.StatusChange or PowerModes.Resume)) return;
 
+        if (e.Mode == PowerModes.Resume && DataContext is DashboardViewModel resumeVm)
+            resumeVm.ResetCpuPowerSampler();
+
         // Two passes: the first keeps the window current straight after wake, the second lands after the
         // tray has re-applied its hardware state (6 s settle plus its own 1.5 s), because reading before
         // that shows the firmware's value and then the cap appears later with no visible reason.
@@ -287,6 +290,8 @@ public sealed partial class NitrousDashboard : Window
         var whisperActive = WhisperMode.IsActiveFor(activeMode);
         if (DataContext is DashboardViewModel whisperVm && whisperVm.WhisperModeActive != whisperActive)
             whisperVm.WhisperModeActive = whisperActive;
+
+        if (DataContext is DashboardViewModel chargeVm) chargeVm.SyncChargeOnceFromSettings();
 
         UpdateAppProfileActiveText();
         UpdateActiveSceneRow();
@@ -446,6 +451,11 @@ public sealed partial class NitrousDashboard : Window
     }
 
     private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
+
+    private async void ChargeOnce_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is DashboardViewModel vm) await vm.ToggleChargeOnceAsync();
+    }
 
     private double _temperatureHoverX = double.NaN;
 
@@ -1974,6 +1984,7 @@ public sealed partial class NitrousDashboard : Window
             : Loc.T("Set processor boost and, on an Intel board, the package power limits.");
 
         LoadCompactBoostModesAsync();
+        RefreshCompactSceneCpuToggleState();
 
         var gpuReady = NvidiaGpuManager.IsClockManagementEnabled();
         CompactSceneGpuToggle.IsEnabled = gpuReady;
@@ -2167,9 +2178,23 @@ public sealed partial class NitrousDashboard : Window
         UpdateCompactSceneTuningNotes();
     }
 
+    private void RefreshCompactSceneCpuToggleState()
+    {
+        if (CompactSceneCpuToggle is null || CompactSceneCpuNote is null) return;
+        var manageCpu = SettingsManager.Get("ManageCpuPower", 0) == 1;
+        var cpuAvailable = _compactBoostModes.Count > 0 || PawnIo.HasSupportedCpu;
+        CompactSceneCpuToggle.IsEnabled = cpuAvailable && manageCpu;
+        CompactSceneCpuNote.Visibility = manageCpu ? Visibility.Collapsed : Visibility.Visible;
+        if (CompactSceneCpuInherit is not null)
+            CompactSceneCpuInherit.Visibility = manageCpu ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void UpdateCompactSceneTuningNotes()
     {
         var profile = CompactSceneTagOf<PowerProfile>(CompactSceneProfileBox);
+        var manageCpu = SettingsManager.Get("ManageCpuPower", 0) == 1;
+        CompactSceneCpuNote.Visibility = manageCpu ? Visibility.Collapsed : Visibility.Visible;
+        CompactSceneCpuInherit.Visibility = manageCpu ? Visibility.Visible : Visibility.Collapsed;
         CompactSceneCpuInherit.Text = SceneTuningText.CpuNote(profile, CompactSceneCpuToggle.IsChecked == true);
         CompactSceneGpuInherit.Text = SceneTuningText.GpuNote(profile, CompactSceneGpuToggle.IsChecked == true);
     }
@@ -2199,6 +2224,7 @@ public sealed partial class NitrousDashboard : Window
 
                         var cpuAvailable = _compactBoostModes.Count > 0 || PawnIo.HasSupportedCpu;
                         CompactSceneCpuToggle.IsEnabled = cpuAvailable;
+                        RefreshCompactSceneCpuToggleState();
                         CompactSceneCpuToggle.ToolTip = cpuAvailable
                             ? (PawnIo.HasAmdCpu
                                 ? Loc.T("Set processor boost and AMD SMU package power / current limits.")
@@ -2580,7 +2606,7 @@ public sealed partial class NitrousDashboard : Window
             CompactSceneSelectTag(CompactSceneCpuBoostBox, scene.CpuBoost);
             CompactSceneSelectTag(CompactSceneAudioBox, scene.SetAudio ? scene.Audio : "");
 
-            CompactSceneCpuToggle.IsChecked = scene.SetCpu;
+            CompactSceneCpuToggle.IsChecked = scene.SetCpu && SettingsManager.Get("ManageCpuPower", 0) == 1;
             CompactSceneGpuToggle.IsChecked = scene.SetGpu;
 
             // The floor follows the negative-offsets policy, so set it before the values: a slider
@@ -2610,7 +2636,7 @@ public sealed partial class NitrousDashboard : Window
             ? scene.GpuClock
             : CompactSceneGpuClockSlider.Maximum;
 
-        CompactSceneCpuFields.Visibility = scene.SetCpu ? Visibility.Visible : Visibility.Collapsed;
+        CompactSceneCpuFields.Visibility = CompactSceneCpuToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         CompactSceneGpuFields.Visibility = scene.SetGpu ? Visibility.Visible : Visibility.Collapsed;
         UpdateCompactSceneSliderLabels();
         UpdateCompactSceneTuningNotes();
@@ -2670,28 +2696,46 @@ public sealed partial class NitrousDashboard : Window
         _compactEditing.SetCoolBoost = coolBoost >= 0;
         _compactEditing.CoolBoostOn = coolBoost == 1;
 
-        _compactEditing.SetCpu = CompactSceneCpuToggle.IsChecked == true;
-        _compactEditing.CpuBoost = CompactSceneTagOf<int>(CompactSceneCpuBoostBox);
-        _compactEditing.CpuBoostName = _compactEditing.CpuBoost >= 0
-            ? CpuPowerManager.CanonicalBoostModeName(
-                _compactEditing.CpuBoost,
-                (CompactSceneCpuBoostBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "")
-            : "";
-
-        if (PawnIo.HasAmdCpu)
+        if (SettingsManager.Get("ManageCpuPower", 0) == 1)
         {
-            if (_compactEditing.SetCpu && CompactSceneCpuLimitsFields.Visibility == Visibility.Visible)
+            _compactEditing.SetCpu = CompactSceneCpuToggle.IsChecked == true;
+            _compactEditing.CpuBoost = CompactSceneTagOf<int>(CompactSceneCpuBoostBox);
+            _compactEditing.CpuBoostName = _compactEditing.CpuBoost >= 0
+                ? CpuPowerManager.CanonicalBoostModeName(
+                    _compactEditing.CpuBoost,
+                    (CompactSceneCpuBoostBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "")
+                : "";
+
+            if (PawnIo.HasAmdCpu)
             {
-                var ppt = (int)Math.Round(CompactScenePl1Slider.Value);
-                _compactEditing.CpuPl1 = AtSliderMaximum(CompactScenePl1Slider) ? 0 : ppt;
-                _compactEditing.CpuPl2 = CompactScenePl2Row.Visibility == Visibility.Visible &&
-                                         !AtSliderMaximum(CompactScenePl2Slider)
-                    ? (int)Math.Round(CompactScenePl2Slider.Value)
-                    : 0;
-                _compactEditing.CpuTdc = CompactSceneTdcRow.Visibility == Visibility.Visible &&
-                                         !AtSliderMaximum(CompactSceneTdcSlider)
-                    ? (int)Math.Round(CompactSceneTdcSlider.Value)
-                    : 0;
+                if (_compactEditing.SetCpu && CompactSceneCpuLimitsFields.Visibility == Visibility.Visible)
+                {
+                    var ppt = (int)Math.Round(CompactScenePl1Slider.Value);
+                    _compactEditing.CpuPl1 = AtSliderMaximum(CompactScenePl1Slider) ? 0 : ppt;
+                    _compactEditing.CpuPl2 = CompactScenePl2Row.Visibility == Visibility.Visible &&
+                                             !AtSliderMaximum(CompactScenePl2Slider)
+                        ? (int)Math.Round(CompactScenePl2Slider.Value)
+                        : 0;
+                    _compactEditing.CpuTdc = CompactSceneTdcRow.Visibility == Visibility.Visible &&
+                                             !AtSliderMaximum(CompactSceneTdcSlider)
+                        ? (int)Math.Round(CompactSceneTdcSlider.Value)
+                        : 0;
+                }
+                else
+                {
+                    _compactEditing.CpuPl1 = 0;
+                    _compactEditing.CpuPl2 = 0;
+                    _compactEditing.CpuTdc = 0;
+                }
+            }
+            else if (PawnIo.HasIntelCpu)
+            {
+                var pl2 = (int)Math.Round(CompactScenePl2Slider.Value);
+                var pl1 = Math.Min((int)Math.Round(CompactScenePl1Slider.Value), pl2);
+
+                _compactEditing.CpuPl1 = _compactEditing.SetCpu ? pl1 : 0;
+                _compactEditing.CpuPl2 = _compactEditing.SetCpu ? pl2 : 0;
+                _compactEditing.CpuTdc = 0;
             }
             else
             {
@@ -2699,21 +2743,7 @@ public sealed partial class NitrousDashboard : Window
                 _compactEditing.CpuPl2 = 0;
                 _compactEditing.CpuTdc = 0;
             }
-        }
-        else if (PawnIo.HasIntelCpu)
-        {
-            var pl2 = (int)Math.Round(CompactScenePl2Slider.Value);
-            var pl1 = Math.Min((int)Math.Round(CompactScenePl1Slider.Value), pl2);
 
-            _compactEditing.CpuPl1 = _compactEditing.SetCpu ? pl1 : 0;
-            _compactEditing.CpuPl2 = _compactEditing.SetCpu ? pl2 : 0;
-            _compactEditing.CpuTdc = 0;
-        }
-        else
-        {
-            _compactEditing.CpuPl1 = 0;
-            _compactEditing.CpuPl2 = 0;
-            _compactEditing.CpuTdc = 0;
         }
 
         var gpuOn = CompactSceneGpuToggle.IsChecked == true && NvidiaGpuManager.IsClockManagementEnabled();
@@ -4746,10 +4776,10 @@ public sealed partial class NitrousDashboard : Window
         KeyboardBrightnessText.Text = $"{_keyboardBrightness}%";
 
         // The auto-off lives on the embedded controller, not the lighting controller, so it can be
-        // missing even where the zones work. A controller that answers but stores nothing is
-        // remembered as not supporting it, so the box does not look usable on every launch.
-        var timeoutRefused = SettingsManager.Get("KbTimeoutRefused", 0) == 1;
-        var controllerTimeout = timeoutRefused ? null : AcerWmiManager.GetKeyboardBacklightTimeout();
+        // missing even where the zones work.
+        if (SettingsManager.GetValueNames().Contains("KbTimeoutRefused"))
+            SettingsManager.Delete("KbTimeoutRefused");
+        var controllerTimeout = AcerWmiManager.GetKeyboardBacklightTimeout();
         _keyboardTimeoutAvailable = controllerTimeout is not null;
 
         // Where there is no EC HID, the same setting is a firmware timeout reachable over
@@ -4799,9 +4829,7 @@ public sealed partial class NitrousDashboard : Window
         KeyboardTimeoutBox.IsEnabled = usable;
         KeyboardTimeoutBox.ToolTip = usable
             ? null
-            : timeoutRefused
-                ? Loc.T("This keyboard controller does not store an auto-off.")
-                : Loc.T("Nitrous cannot reach this setting on this model; the OEM software may still offer it.");
+            : Loc.T("Nitrous cannot reach this setting on this model; the OEM software may still offer it.");
 
         // Brightness on a model with no lighting controller. The EC HID keeps it on the newer units;
         // APGeAction keeps it on the WMI-only ones. ENEK models already have it on the LIGHT page.
@@ -4854,6 +4882,7 @@ public sealed partial class NitrousDashboard : Window
         try
         {
             TogBrightnessSync.IsChecked = brightnessSyncOn;
+            TogBrightnessAtStartup.IsChecked = SettingsManager.Get("KbBrightStartup", 0) == 1;
 
             var brightnessMode = SettingsManager.Get(
                 "KbBrightSyncMode", LightingSync.SoundModeVibe);
@@ -5683,6 +5712,12 @@ public sealed partial class NitrousDashboard : Window
             : Loc.T("Brightness refused");
     }
 
+    private void BrightnessStartup_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_keyboardLoading || _brightnessSyncUpdating || !_keyboardBrightnessAvailable) return;
+        SettingsManager.Save("KbBrightStartup", TogBrightnessAtStartup.IsChecked == true ? 1 : 0);
+    }
+
     /// <summary>
     /// Sound sync on a model whose only backlight control is the five-step brightness path. The
     /// tray worker owns the writes; this is the switch and its options.
@@ -5761,7 +5796,8 @@ public sealed partial class NitrousDashboard : Window
         if (_keyboardLoading || KeyboardTimeoutBox.SelectedIndex < 0) return;
 
         var seconds = KeyboardTimeouts[KeyboardTimeoutBox.SelectedIndex].Seconds;
-        SettingsManager.Save("KbBacklightTimeout", seconds);
+        var previous = SettingsManager.Get("KbBacklightTimeout", 0);
+        if (!Array.Exists(KeyboardTimeouts, t => t.Seconds == previous)) previous = 0;
 
         if (!_keyboardTimeoutAvailable)
         {
@@ -5770,10 +5806,17 @@ public sealed partial class NitrousDashboard : Window
             // This model keeps the setting as a firmware timeout reachable over APGeAction, and it
             // only offers 30 seconds or never. SetKeyboardAutoOff reads the value back, so a write
             // the firmware ignores is reported rather than shown as applied.
-            KeyboardTimeoutStatus.Text = AcerWmiManager.SetKeyboardAutoOff(
-                seconds != 0, _keyboardBrightnessAvailable ? _keyboardBrightnessLevel : null)
-                ? string.Empty
-                : Loc.T("Auto-off refused");
+            if (AcerWmiManager.SetKeyboardAutoOff(
+                    seconds != 0, _keyboardBrightnessAvailable ? _keyboardBrightnessLevel : null))
+            {
+                SettingsManager.Save("KbBacklightTimeout", seconds);
+                KeyboardTimeoutStatus.Text = string.Empty;
+            }
+            else
+            {
+                KeyboardTimeoutStatus.Text = Loc.T("Auto-off refused");
+                RestoreKeyboardTimeoutSelection(null, previous);
+            }
 
             return;
         }
@@ -5784,6 +5827,7 @@ public sealed partial class NitrousDashboard : Window
                     seconds, _keyboardBrightnessAvailable ? _keyboardBrightnessLevel : null))
             {
                 KeyboardTimeoutStatus.Text = Loc.T("Auto-off refused");
+                RestoreKeyboardTimeoutSelection(null, previous);
                 return;
             }
 
@@ -5793,30 +5837,39 @@ public sealed partial class NitrousDashboard : Window
 
             if (applied is { } state && state.TimeoutSeconds == seconds)
             {
+                SettingsManager.Save("KbBacklightTimeout", seconds);
                 KeyboardTimeoutStatus.Text = string.Empty;
                 return;
             }
 
-            if (applied == null)
-            {
+            if (applied is { } reported)
+                Logger.Warn($"Keyboard: auto-off write mismatch: attempted {seconds}s, controller reports {reported.TimeoutSeconds}s.");
+            else
                 Logger.Warn("Keyboard: could not read the auto-off back.");
-                return;
-            }
 
-            Logger.Warn($"Keyboard: wrote {seconds}s, controller reports " +
-                        $"{applied.Value.TimeoutSeconds}s.");
-
-            SettingsManager.Save("KbTimeoutRefused", 1);
-            _keyboardTimeoutAvailable = false;
-            KeyboardTimeoutBox.IsEnabled = false;
-            KeyboardTimeoutBox.ToolTip = Loc.T("This keyboard controller does not store an auto-off.");
-            KeyboardTimeoutStatus.Text = Loc.T("Auto-off not supported");
+            KeyboardTimeoutStatus.Text = Loc.T("This controller did not store the value.");
+            RestoreKeyboardTimeoutSelection(applied?.TimeoutSeconds, previous);
         }
         catch (Exception ex)
         {
             Logger.Warn("Keyboard: could not set the backlight auto-off.", ex);
             KeyboardTimeoutStatus.Text = Loc.T("Auto-off change failed");
+            RestoreKeyboardTimeoutSelection(null, previous);
         }
+    }
+
+    private void RestoreKeyboardTimeoutSelection(int? reportedSeconds, int previousSeconds)
+    {
+        var target = reportedSeconds is { } reported &&
+            Array.Exists(KeyboardTimeouts, t => t.Seconds == reported)
+                ? reported
+                : previousSeconds;
+        var index = Array.FindIndex(KeyboardTimeouts, t => t.Seconds == target);
+        if (index < 0 || index >= KeyboardTimeoutBox.Items.Count) index = 0;
+
+        _keyboardLoading = true;
+        try { KeyboardTimeoutBox.SelectedIndex = index; }
+        finally { _keyboardLoading = false; }
     }
 
     /// <summary>
@@ -6985,19 +7038,23 @@ public sealed partial class NitrousDashboard : Window
 
     private void Hotkey_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        var key = HotkeyBinding.ResolveKey(e.Key, e.SystemKey);
+
+        // Tab/Shift+Tab navigate; pass through without marking handled.
+        if (HotkeyBinding.IsTabKey(key)) return;
+
         e.Handled = true; // Prevent standard typing
 
         if (sender is not TextBox txt || txt.Tag == null) return;
 
         // Ignore modifier keys pressed on their own.
-        if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift
-            or Key.LeftAlt or Key.RightAlt or Key.System)
+        if (HotkeyBinding.IsBareModifier(key))
             return;
 
         var settingKey = (string)txt.Tag;
 
         // ESC clears the hotkey.
-        if (e.Key == Key.Escape)
+        if (key == Key.Escape)
         {
             txt.Text = Loc.T("None");
             SettingsManager.Save(settingKey, "");
@@ -7006,7 +7063,6 @@ public sealed partial class NitrousDashboard : Window
             return;
         }
 
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var virtualKey = (uint)KeyInterop.VirtualKeyFromKey(key);
 
         uint modifiers = 0;

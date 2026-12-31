@@ -25,26 +25,31 @@ internal static class CpuVendor
 {
     private const string ProcessorKey = @"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
 
+    private static string _name = "";
+    private static CpuVendorKind _kind = CpuVendorKind.Other;
+    private static int _family;
+    private static int _model;
+
     static CpuVendor()
     {
-        Name = "";
-        Kind = CpuVendorKind.Other;
+        _name = "";
+        _kind = CpuVendorKind.Other;
 
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(ProcessorKey);
             if (key == null) return;
 
-            Name = (key.GetValue("ProcessorNameString") as string)?.Trim() ?? "";
+            _name = (key.GetValue("ProcessorNameString") as string)?.Trim() ?? "";
 
-            Kind = (key.GetValue("VendorIdentifier") as string)?.Trim() switch
+            _kind = (key.GetValue("VendorIdentifier") as string)?.Trim() switch
             {
                 "GenuineIntel" => CpuVendorKind.Intel,
                 "AuthenticAMD" => CpuVendorKind.Amd,
                 _ => CpuVendorKind.Other
             };
 
-            (Family, Model) = ParseIdentifier(key.GetValue("Identifier") as string);
+            (_family, _model) = ParseIdentifier(key.GetValue("Identifier") as string);
         }
         catch
         {
@@ -52,19 +57,39 @@ internal static class CpuVendor
         }
     }
 
-    public static CpuVendorKind Kind { get; }
+#if SANDBOX
+    public static CpuVendorKind Kind =>
+        HardwareSandbox.Active ? HardwareSandbox.Laptop.CpuVendor : _kind;
+#else
+    public static CpuVendorKind Kind => _kind;
+#endif
 
     /// <summary>
     /// The CPU's own name, e.g. "13th Gen Intel(R) Core(TM) i9-13900H", or empty when the key did
     /// not answer.
     /// </summary>
-    public static string Name { get; }
+#if SANDBOX
+    public static string Name =>
+        HardwareSandbox.Active ? HardwareSandbox.Profile.Cpu.Name : _name;
+#else
+    public static string Name => _name;
+#endif
 
     /// <summary>CPUID family: 23 is Zen / Zen+, 25 Zen 3 and Zen 4, 26 Zen 5. 0 when unread.</summary>
-    public static int Family { get; }
+#if SANDBOX
+    public static int Family =>
+        HardwareSandbox.Active ? HardwareSandbox.Profile.Cpu.Family : _family;
+#else
+    public static int Family => _family;
+#endif
 
     /// <summary>CPUID model, the second half of the pair that names the chip.</summary>
-    public static int Model { get; }
+#if SANDBOX
+    public static int Model =>
+        HardwareSandbox.Active ? HardwareSandbox.Profile.Cpu.Model : _model;
+#else
+    public static int Model => _model;
+#endif
 
     /// <summary>Parses a kernel processor Identifier string into CPUID Family and Model.</summary>
     internal static (int Family, int Model) ParseIdentifier(string? identifier)

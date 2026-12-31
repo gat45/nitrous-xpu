@@ -54,10 +54,9 @@ public sealed partial class DesktopDashboard : Window
     private LightPage? _light;
     private SetupPage? _setup;
     private ScenesPage? _scenes;
-    private AppsPage? _apps;
-    private XpuPage? _xpu;
 
     private int _page;
+    private bool _wasMinimized;
 
     private string _lastActiveSceneId = "";
     private bool _keyboardAvailable;
@@ -67,6 +66,7 @@ public sealed partial class DesktopDashboard : Window
     private bool _overdriveAvailable;
     private bool _coolBoostAvailable;
     private bool? _coolBoostOn;
+    private bool _coolBoostLoading;
 
     private double _temperatureHoverX = double.NaN;
     private int _opacity;
@@ -94,7 +94,11 @@ public sealed partial class DesktopDashboard : Window
 
         // The toast/tray lists never change while the app runs; only their selection does, and they
         // belong to the SETUP page, which fills them when it is first built.
-        DataContext = new DashboardViewModel();
+        var vm = new DashboardViewModel();
+        vm.PowerModeSwitchCompleted += OnPowerModeSwitchCompleted;
+        vm.GpuTuningApplied += OnVmGpuTuningApplied;
+        vm.PropertyChanged += OnVmPropertyChanged;
+        DataContext = vm;
         TemperatureSmoothPlot.HoverFrameTick += (_, _) => RefreshTemperatureHover(forceText: false);
 
         _display = new DisplaySection(DisplaySelectBox, RefreshModeBox, DisplaySelectRow, DisplayCurrentText);
@@ -113,11 +117,14 @@ public sealed partial class DesktopDashboard : Window
             UpdateStatusBar();
             RefreshDashStatus();
 
+            if (Vm is { } syncVm) syncVm.SyncChargeOnceFromSettings();
+
             // Keyed on mode and power source, so this only re-reads when one of them changes.
             if (Vm is { } profileVm) _silicon?.RefreshCpuLimits(profileVm.ActivePowerProfile);
 
             // The SETUP categories that follow state another process can change (the microphone
             // guard and the app rule the tray applied) are refreshed only while they are open.
+            if (_page == 3) _scenes?.Tick();
             if (_page == 4) _setup?.Tick();
         };
 
@@ -175,7 +182,7 @@ public sealed partial class DesktopDashboard : Window
         // "desktop-dash-windowed" restores the window so the windowed chrome can be checked.
         if (key.Contains("windowed")) WindowState = WindowState.Normal;
 
-        ShowPage(key.Contains("xpu") ? 6 : key.Contains("apps") ? 5 : key.Contains("silicon") ? 1 : key.Contains("light") ? 2 : key.Contains("scene") ? 3 : key.Contains("setup") ? 4 : 0);
+        ShowPage(key.Contains("silicon") ? 1 : key.Contains("light") ? 2 : key.Contains("scene") ? 3 : key.Contains("setup") ? 4 : 0);
 
         // "desktop-scenes-editor" opens the editor on the first scene, for the site shot.
         if (key.Contains("editor")) _scenes?.ShowEditorForCapture();
@@ -242,10 +249,10 @@ public sealed partial class DesktopDashboard : Window
         _display.Sync();
         SyncOverdrive();
         _sound.Initialize();
-        RefreshCoolBoost();
 
         ShowPage(0);
         RefreshProfileState();
+        RefreshCoolBoost();
         RefreshCpuPowerCapText();
         UpdateStatusBar();
 
@@ -253,12 +260,14 @@ public sealed partial class DesktopDashboard : Window
         if (Vm is { } vm) _ = vm.LoadBatteryHealthAsync();
 
         // The model name is a P/Invoke and a WMI query; keep it off the UI thread.
+        var unknownModel = Loc.T("Unknown System");
         _ = Task.Run(() =>
         {
             var model = SystemInfoManager.GetSystemModel();
             var title = string.IsNullOrWhiteSpace(model) ||
-                        model.Equals("Unknown System", StringComparison.OrdinalIgnoreCase)
-                ? model
+                        model.Equals("Unknown System", StringComparison.OrdinalIgnoreCase) ||
+                        model.Equals(unknownModel, StringComparison.OrdinalIgnoreCase)
+                ? unknownModel
                 : Loc.F("The {0}", model);
 
             Dispatcher.InvokeAsync(() => SystemModelText.Text = title);
@@ -267,6 +276,17 @@ public sealed partial class DesktopDashboard : Window
         if (Vm is { GpuAwake: true, GpuThermalTargetNow: 0 } && !GpuPowerState.IsAsleep)
             RefreshGpuThermal();
 
+        ThemeManager.Changed += OnThemeChanged;
+        NavHost.SizeChanged += (_, _) => MoveNavIndicator();
+    }
+
+    private void OnThemeChanged()
+    {
+        ApplyWindowCaptionColor();
+        ApplyNavColours();
+        InvalidateDashPill();
+        RefreshProfileState();
+        Vm?.RefreshAccentColours();
     }
 
     // --- window geometry ----------------------------------------------------------------------
@@ -302,7 +322,6 @@ public sealed partial class DesktopDashboard : Window
         // The glass frame can expose DWM's default white fill before WPF presents a resized frame.
         // Keep immersive rendering enabled and let the Nitrous palette supply the caption color.
         ApplyWindowCaptionColor();
-        ThemeManager.Changed += ApplyWindowCaptionColor;
     }
 
     private static bool SupportsNativeCorners => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
@@ -469,7 +488,13 @@ public sealed partial class DesktopDashboard : Window
         _tick.Stop();
         SystemEvents.PowerModeChanged -= OnPowerChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
-        ThemeManager.Changed -= ApplyWindowCaptionColor;
+        ThemeManager.Changed -= OnThemeChanged;
+        if (DataContext is DashboardViewModel vm)
+        {
+            vm.PowerModeSwitchCompleted -= OnPowerModeSwitchCompleted;
+            vm.GpuTuningApplied -= OnVmGpuTuningApplied;
+            vm.PropertyChanged -= OnVmPropertyChanged;
+        }
 
         // The restored bounds, not the maximised ones: a maximised window's size is the screen's,
         // and saving it would make the next restore open at screen size. RestoreBounds is empty
@@ -594,10 +619,17 @@ public sealed partial class DesktopDashboard : Window
         {
             _tick.Stop();
             Vm?.SetTelemetryEnabled(false);
+            _wasMinimized = true;
+            if (_page == 2) _light?.OnHidden();
             return;
         }
 
         if (!_tick.IsEnabled) _tick.Start();
+        if (_wasMinimized)
+        {
+            _wasMinimized = false;
+            if (_page == 2) _light?.OnShown();
+        }
         Vm?.SetTelemetryEnabled(IsVisible);
         UpdateStatusBar();
     }
@@ -611,7 +643,39 @@ public sealed partial class DesktopDashboard : Window
     }
 
     private void OnPowerChanged(object? sender, PowerModeChangedEventArgs e) =>
-        Dispatcher.InvokeAsync(RefreshProfileState);
+        Dispatcher.InvokeAsync(() =>
+        {
+            RefreshProfileState();
+            RefreshCpuPowerCapText();
+            _sound.Refresh();
+
+            if (e.Mode == PowerModes.Resume)
+            {
+                Vm?.ResetCpuPowerSampler();
+                ScheduleResumeSettle();
+            }
+        });
+
+    /// <summary>After resume the firmware/PawnIO state settles late; force a fresh limits read then.</summary>
+    private void ScheduleResumeSettle()
+    {
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(1500);
+            try
+            {
+                _ = Dispatcher.InvokeAsync(() =>
+                {
+                    if (Vm is { } vm) _silicon?.RefreshCpuLimitsForce(vm.ActivePowerProfile);
+                    RefreshCpuPowerCapText();
+                    _sound.Refresh();
+                });
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        });
+    }
 
     private void OnDisplayChanged(object? sender, EventArgs e) =>
         Dispatcher.InvokeAsync(() =>
@@ -627,13 +691,20 @@ public sealed partial class DesktopDashboard : Window
     private void NavKeyboardBtn_Click(object sender, RoutedEventArgs e) => ShowPage(2);
     private void NavScenesBtn_Click(object sender, RoutedEventArgs e) => ShowPage(3);
     private void NavSetBtn_Click(object sender, RoutedEventArgs e) => ShowPage(4);
-    private void NavAppsBtn_Click(object sender, RoutedEventArgs e) => ShowPage(5);
-    private void NavXpuBtn_Click(object sender, RoutedEventArgs e) => ShowPage(6);
 
     private void GotoSilicon_Click(object sender, RoutedEventArgs e) => ShowPage(1);
 
     /// <summary>The SILICON anchor chips scroll the page to the column they name.</summary>
-    private void GotoBattery_Click(object sender, RoutedEventArgs e) => ShowPage(4);
+    private void GotoBattery_Click(object sender, RoutedEventArgs e)
+    {
+        ShowPage(4);
+        _setup?.SelectCategory("power");
+    }
+
+    private async void ChargeOnce_Click(object sender, RoutedEventArgs e)
+    {
+        if (Vm is { } vm) await vm.ToggleChargeOnceAsync();
+    }
 
     private UIElement PageAt(int index) => index switch
     {
@@ -641,8 +712,6 @@ public sealed partial class DesktopDashboard : Window
         2 => Lighting,
         3 => Scenes,
         4 => Setup,
-        5 => Apps,
-        6 => Xpu,
         _ => DashPage
     };
 
@@ -678,12 +747,6 @@ public sealed partial class DesktopDashboard : Window
         if (index == 4) Setup.Visibility = Visibility.Visible;
         else if (_setup is not null) _setup.Visibility = Visibility.Collapsed;
 
-        if (index == 5) Apps.Visibility = Visibility.Visible;
-        else if (_apps is not null) _apps.Visibility = Visibility.Collapsed;
-
-        if (index == 6) Xpu.Visibility = Visibility.Visible;
-        else if (_xpu is not null) _xpu.Visibility = Visibility.Collapsed;
-
         // The category slide starts in this frame. ShowCategory is deferred for its firmware reads,
         // and starting the slide there instead left the content parked at the offset for ~60 ms -
         // a pop and then a slide, which reads as a bounce.
@@ -700,8 +763,6 @@ public sealed partial class DesktopDashboard : Window
         // Leaving LIGHT is just stopping a timer; everything that reads or builds waits until the
         // new page has painted, so a slow firmware or NVML read can never hold up the click.
         if (index != 2) _light?.OnHidden();
-        if (index != 5) _apps?.OnHidden();
-        if (index != 6) _xpu?.OnHidden();
 
         var target = index;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
@@ -712,8 +773,6 @@ public sealed partial class DesktopDashboard : Window
             if (target == 2) _light?.OnShown();
             if (target == 3) _scenes?.OnShown();
             if (target == 4) _setup?.ShowCategory();
-            if (target == 5) _apps?.OnShown();
-            if (target == 6) _xpu?.OnShown();
 
             if (target != 0) return;
 
@@ -729,22 +788,17 @@ public sealed partial class DesktopDashboard : Window
 
     private void ApplyNavColours()
     {
-        var icons = new[] { NavDashIcon, NavGpuIcon, NavXpuIcon, NavKeyboardIcon, NavScenesIcon, NavAppsIcon, NavSetIcon };
-        var labels = new[] { NavDashText, NavGpuText, NavXpuText, NavKeyboardText, NavScenesText, NavAppsText, NavSetText };
-        var buttons = new[] { NavDashBtn, NavGpuBtn, NavXpuBtn, NavKeyboardBtn, NavScenesBtn, NavAppsBtn, NavSetBtn };
-        // Rail order differs from the page index: XPU is page 6 (3rd rail item), APPS is page 5, SETUP is page 4.
-        var pageOrder = new[] { 0, 1, 6, 2, 3, 5, 4 };
-
-        var activeBrush = (Brush)FindResource("AccentBrush");
-        var inactiveBrush = (Brush)FindResource("TextMutedBrush");
+        var icons = new[] { NavDashIcon, NavGpuIcon, NavKeyboardIcon, NavScenesIcon, NavSetIcon };
+        var labels = new[] { NavDashText, NavGpuText, NavKeyboardText, NavScenesText, NavSetText };
+        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn };
 
         for (var i = 0; i < icons.Length; i++)
         {
-            var active = pageOrder[i] == _page;
-            var brush = active ? activeBrush : inactiveBrush;
+            var active = i == _page;
+            var key = active ? "AccentBrush" : "TextMutedBrush";
 
-            icons[i].Fill = brush;
-            labels[i].Foreground = brush;
+            icons[i].SetResourceReference(System.Windows.Shapes.Shape.FillProperty, key);
+            labels[i].SetResourceReference(Nitrous.Ui.Controls.TrackedTextBlock.ForegroundProperty, key);
 
             // Tag, not Background/BorderBrush: the style's hover trigger has to be able to win.
             buttons[i].Tag = active ? "active" : null;
@@ -761,13 +815,11 @@ public sealed partial class DesktopDashboard : Window
     /// </summary>
     private void MoveNavIndicator()
     {
-        var buttons = new[] { NavDashBtn, NavGpuBtn, NavXpuBtn, NavKeyboardBtn, NavScenesBtn, NavAppsBtn, NavSetBtn };
-        var pageOrder = new[] { 0, 1, 6, 2, 3, 5, 4 };
-        var railIndex = Array.IndexOf(pageOrder, _page);
-        if (railIndex < 0) return;
+        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn };
+        if (_page < 0 || _page >= buttons.Length) return;
 
-        var button = buttons[railIndex];
-        if (button.ActualHeight < 1)
+        var button = buttons[_page];
+        if (button.ActualHeight < 1 || NavHost.ActualHeight < 1)
         {
             NavIndicator.Visibility = Visibility.Collapsed;
             return;
@@ -806,11 +858,11 @@ public sealed partial class DesktopDashboard : Window
         if (StatusLed is null) return;
 
         var live = IsVisible && WindowState != WindowState.Minimized;
-        StatusLed.Fill = (Brush)FindResource(live ? "SuccessBrush" : "TextDimBrush");
+        StatusLed.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, live ? "SuccessBrush" : "TextDimBrush");
         StatusLedText.Text = live ? Loc.T("LIVE") : Loc.T("PAUSED");
 
         var vm = Vm;
-        var nvml = live && _page is 0 or 1 && vm is { DeepGpuTelemetry: true };
+        var nvml = live && _page is 0 or 1 && vm is { DeepGpuTelemetry: true, GpuAsleep: false };
         StatusNvmlText.Text = nvml ? Loc.T("NVML active") : Loc.T("NVML idle");
 
         if (vm is null) return;
@@ -834,10 +886,58 @@ public sealed partial class DesktopDashboard : Window
         "M16.67,4H15V2H9V4H7.33A1.33,1.33 0 0,0 6,5.33V20.67C6,21.4 6.6,22 7.33,22H16.67A1.33,1.33 0 0,0 18,20.67V5.33C18,4.6 17.4,4 16.67,4Z");
 
     private bool? _pillOnline;
+    private PowerProfile? _lastCpuPowerRefreshMode;
+    private bool? _lastCpuPowerRefreshOnline;
+
+    private void OnVmGpuTuningApplied() => RefreshGpuThermal();
+
+    private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        // Wake (true->false) or a profile switch can change the live cap/thermal; re-read both
+        // (RefreshGpuThermal never touches NVAPI while asleep). Also refresh the DASH texts.
+        if (e.PropertyName is nameof(DashboardViewModel.GpuAsleep) or nameof(DashboardViewModel.ActivePowerProfile))
+        {
+            RefreshGpuThermal();
+            if (Dispatcher.CheckAccess()) RefreshDashStatus();
+        }
+    }
+
+    private void OnPowerModeSwitchCompleted()
+    {
+        if (Dispatcher.CheckAccess())
+            RefreshAfterModeChange();
+        else if (!Dispatcher.HasShutdownStarted)
+            Dispatcher.InvokeAsync(RefreshAfterModeChange);
+    }
+
+    private void RefreshAfterModeChange()
+    {
+        RefreshProfileState();
+        RefreshCpuPowerCapText();
+        _sound.Refresh();
+    }
+
+    /// <summary>Shows the NVIDIA App hotkey next to its button on SILICON, as the compact page does.</summary>
+    private void RefreshNvidiaHotkeyText()
+    {
+        if (Vm is not { } vm) return;
+
+        var binding = SettingsManager.Get("Hotkey_NvidiaApp", "");
+        vm.NvidiaHotkeyText = string.IsNullOrWhiteSpace(binding)
+            ? string.Empty
+            : Loc.F("Hotkey: {0}", HotkeyBinding.Format(binding));
+    }
+
+    private static void SelectRadio(System.Windows.Controls.RadioButton target)
+    {
+        if (target.IsChecked != true) target.IsChecked = true;
+    }
 
     private void RefreshProfileState()
     {
         if (DashPowerPillBorder is null || Vm is not { } vm) return;
+
+        RefreshNvidiaHotkeyText();
 
         var online = System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus ==
                      System.Windows.Forms.PowerLineStatus.Online;
@@ -849,81 +949,86 @@ public sealed partial class DesktopDashboard : Window
             var changed = _pillOnline.HasValue;
             _pillOnline = online;
 
-            var powerColor = (Brush)FindResource(online ? "DangerBrush" : "SuccessBrush");
-            DashPowerPillBorder.BorderBrush = powerColor;
-            // The wash is the pill's own background, not an inner rectangle: with the padding
-            // outside the child, an inner rectangle leaves the ends of the chip unfilled.
-            DashPowerPillBorder.Background = (Brush)FindResource(online ? "DangerSoftBrush" : "SuccessSoftBrush");
-            DashPowerPillIcon.Fill = powerColor;
-            DashPowerPillText.Foreground = powerColor;
-            DashPowerPillText.Text = online ? Loc.T("AC POWER") : Loc.T("BATTERY");
-            DashPowerPillIcon.Data = online ? AcPillIcon : BatteryPillIcon;
-            if (changed) IconMotion.PlayEnter(DashPowerPillIcon);
+            // Calm semantic dot: green on AC power, amber on battery (no red alarm for AC).
+            var dotKey = online ? "SuccessBrush" : "WarnBrush";
+            var label = online ? Loc.T("AC power") : Loc.T("Battery");
+            DashPowerPillDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotKey);
+            DashPowerPillText.Text = label;
+            if (DashBatteryPillDot is not null) DashBatteryPillDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotKey);
+            if (DashBatteryPillText is not null) DashBatteryPillText.Text = label;
+            _ = changed;
         }
 
-        var mode = (PowerProfile)SettingsManager.Get("LastPowerMode", (int)PowerProfile.Performance);
-        BtnPowerQuiet.IsChecked = mode == PowerProfile.Quiet;
-        BtnPowerBal.IsChecked = mode == PowerProfile.Balanced;
-        BtnPowerPerf.IsChecked = mode == PowerProfile.Performance;
-        BtnPowerTurbo.IsChecked = mode == PowerProfile.Turbo;
-        BtnPowerEco.IsChecked = mode == PowerProfile.Eco;
-        vm.RefreshPowerAvailability(online);
+        var savedMode = (PowerProfile)SettingsManager.Get("LastPowerMode", (int)PowerProfile.Performance);
+        var mode = vm.ResolveSyncedPowerProfile(savedMode);
+        SelectRadio(mode switch
+        {
+            PowerProfile.Eco => BtnPowerEco,
+            PowerProfile.Quiet => BtnPowerQuiet,
+            PowerProfile.Balanced => BtnPowerBal,
+            PowerProfile.Turbo => BtnPowerTurbo,
+            _ => BtnPowerPerf
+        });
         vm.ActivePowerProfile = mode;
+        vm.RefreshPowerAvailability(online);
+
+        // Mode or AC/DC changed (this runs every tick): re-read the applied CPU cap and the
+        // audio preset, which both follow the power state.
+        if (_lastCpuPowerRefreshMode != mode || _lastCpuPowerRefreshOnline != online)
+        {
+            _lastCpuPowerRefreshMode = mode;
+            _lastCpuPowerRefreshOnline = online;
+            RefreshCpuPowerCapText();
+            _sound.Refresh();
+        }
 
         var fan = Enum.TryParse(SettingsManager.Get("LastFanMode", "Auto"), out FanProfile parsed)
             ? parsed
             : FanProfile.Auto;
 
-        BtnFanAuto.IsChecked = fan == FanProfile.Auto;
-        BtnFanMax.IsChecked = fan == FanProfile.Max;
-        BtnFanCustom.IsChecked = fan == FanProfile.Medium;
+        SelectRadio(fan switch
+        {
+            FanProfile.Max => BtnFanMax,
+            FanProfile.Medium => BtnFanCustom,
+            _ => BtnFanAuto
+        });
         vm.IsCustomFanEnabled = fan == FanProfile.Medium;
         vm.WhisperModeActive = WhisperMode.IsActiveFor(mode);
+        UpdateCoolBoostVisibility();
     }
 
     /// <summary>Fills the DASH page's read-only rows from values Nitrous already holds.</summary>
     private void RefreshDashStatus()
     {
-        if (DashFanModeTag is null || Vm is not { } vm) return;
+        if (DashCpuFanDuty is null || Vm is not { } vm) return;
 
         var fan = Enum.TryParse(SettingsManager.Get("LastFanMode", "Auto"), out FanProfile parsed)
             ? parsed
             : FanProfile.Auto;
 
         var custom = fan == FanProfile.Medium;
-        DashFanModeTag.Text = custom ? Loc.T("CUSTOM") : Loc.T(fan.ToString()).ToUpperInvariant();
-        DashCpuFanDuty.Text = custom ? $"{vm.CpuFanSpeed}%" : DashFanModeTag.Text;
-        DashGpuFanDuty.Text = custom ? $"{vm.GpuFanSpeed}%" : DashFanModeTag.Text;
+        var curve = custom && vm.IsCurveModeEnabled;
+        var modeLabel = curve ? Loc.T("Curve")
+            : fan == FanProfile.Max ? Loc.T("Max")
+            : custom ? Loc.T("Custom")
+            : Loc.T("Auto");
+        DashCpuFanMode.Text = modeLabel;
+        DashGpuFanMode.Text = modeLabel;
+        DashCpuFanDuty.Text = curve ? Loc.T("Curve") : custom ? $"{vm.CpuFanSpeed}%" : (fan == FanProfile.Max ? "100%" : Loc.T("auto"));
+        DashGpuFanDuty.Text = curve ? Loc.T("Curve") : custom ? $"{vm.GpuFanSpeed}%" : (fan == FanProfile.Max ? "100%" : Loc.T("auto"));
+        var showDuty = !vm.IsManualSliderEnabled;
+        DashCpuFanDuty.Visibility = showDuty ? Visibility.Visible : Visibility.Collapsed;
+        DashGpuFanDuty.Visibility = showDuty ? Visibility.Visible : Visibility.Collapsed;
 
-        DashCoolBoostText.Text = _coolBoostAvailable
-            ? (_coolBoostOn == true ? Loc.T("On") : Loc.T("Off"))
-            : Loc.T("Not on this model");
+        // The ramp and the curve are Custom-mode settings; in Auto or Max they are not in use.
+        DashRampText.Text = custom ? Loc.T(vm.FanRampDown) : "\u2014";
+        DashCurveText.Text = custom ? (curve ? Loc.T("On") : Loc.T("Off")) : "\u2014";
 
-        // The ramp and the curve are Custom-mode settings; in Auto or Max they are not in use, so
-        // the card shows a dash rather than a value that reads as applied.
-        DashRampText.Text = custom ? vm.FanRampDown : "\u2014";
-        DashCurveText.Text = custom ? (vm.IsCurveModeEnabled ? Loc.T("On") : Loc.T("Off")) : "\u2014";
-
-        var sceneId = SceneStore.ActiveId;
-        if (!string.Equals(sceneId, _lastActiveSceneId, StringComparison.Ordinal))
-        {
-            _lastActiveSceneId = sceneId;
-            DashActiveSceneName.Text = sceneId.Length == 0
-                ? ""
-                : SceneStore.Load().FirstOrDefault(scene => scene.Id == sceneId)?.Name ?? "";
-        }
-
-        // The pill says what is running: the scene when one is active, the power mode otherwise.
-        var hasScene = !string.IsNullOrEmpty(DashActiveSceneName.Text);
-        DashActiveSceneName.Visibility = hasScene ? Visibility.Visible : Visibility.Collapsed;
-        DashActiveProfilePillText.Visibility = hasScene ? Visibility.Collapsed : Visibility.Visible;
-        RampRow.Opacity = custom ? 1.0 : 0.5;
-        CurveRow.Opacity = custom ? 1.0 : 0.5;
+        RefreshDashScenes();
 
         DashChargeLimitText.Text = vm.ChargeLimit ? "80%" : Loc.T("Off");
+        if (DashChargeLimitFill is not null) DashChargeLimitFill.Width = vm.ChargeLimit ? 54 : 0;
         _setup?.SetChargeLimitText(DashChargeLimitText.Text);
-        DashAutoChargeText.Text = DashChargeLimitText.Text;
-        DashAutoSwitchText.Text = vm.AutoSwitch ? Loc.T("On") : Loc.T("Off");
 
         var rule = SettingsManager.Get(AppProfileStore.ActiveKey, "");
         DashAppRuleText.Text = string.IsNullOrWhiteSpace(rule) ? Loc.T("No rule active") : rule;
@@ -933,6 +1038,86 @@ public sealed partial class DesktopDashboard : Window
             : Loc.T("Not set");
 
         DashGpuClockCapText.Text = vm.GpuClockCapNow > 0 ? Loc.F("{0} MHz", vm.GpuClockCapNow) : Loc.T("No cap");
+    }
+
+    private bool _dashScenesLoading;
+    private string _lastDashScenesKey = "";
+
+    private void RefreshDashScenes()
+    {
+        if (DashSceneBox is null) return;
+
+        var scenes = SceneStore.Load();
+        var activeId = SceneStore.ActiveId;
+        var key = activeId + "|" + string.Join(",", scenes.Select(s => s.Id + ":" + s.Name));
+        if (string.Equals(key, _lastDashScenesKey, StringComparison.Ordinal)) return;
+
+        if (DashSceneBox.IsDropDownOpen)
+        {
+            _lastDashScenesKey = key;
+            _lastActiveSceneId = activeId;
+            return;
+        }
+
+        _lastDashScenesKey = key;
+        _lastActiveSceneId = activeId;
+        _dashScenesLoading = true;
+        try
+        {
+            DashSceneBox.Items.Clear();
+            DashSceneBox.Items.Add(new ComboBoxItem { Content = Loc.T("None"), Tag = "" });
+            var selected = 0;
+            for (var i = 0; i < scenes.Count; i++)
+            {
+                DashSceneBox.Items.Add(new ComboBoxItem { Content = scenes[i].Name, Tag = scenes[i].Id });
+                if (scenes[i].Id == activeId) selected = i + 1;
+            }
+            DashSceneBox.SelectedIndex = selected;
+        }
+        finally
+        {
+            _dashScenesLoading = false;
+        }
+    }
+
+    private void DashSceneBox_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_dashScenesLoading || DashSceneBox.SelectedItem is not ComboBoxItem { Tag: string id }) return;
+        if (string.IsNullOrEmpty(id))
+        {
+            SceneStore.SetActive("");
+            _lastDashScenesKey = "";
+            RefreshDashScenes();
+            RefreshCpuPowerCapText();
+            _sound.Refresh();
+            return;
+        }
+        SceneStore.SetActive(id);
+        _lastDashScenesKey = "";
+        RefreshDashScenes();
+        RefreshCpuPowerCapText();
+        _sound.Refresh();
+    }
+
+    /// <summary>Fan-duty boxes commit on LostFocus/Enter only; reformatting shows the clamped value.</summary>
+    private void FanInput_LostFocus(object sender, RoutedEventArgs e) =>
+        ReformatFanInput(sender as System.Windows.Controls.TextBox);
+
+    private void FanInput_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key != System.Windows.Input.Key.Enter) return;
+        ReformatFanInput(sender as System.Windows.Controls.TextBox);
+        e.Handled = true;
+    }
+
+    private void ReformatFanInput(System.Windows.Controls.TextBox? box)
+    {
+        if (box is null || Vm is not { } vm) return;
+
+        box.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)?.UpdateSource();
+        box.Text = ReferenceEquals(box, CpuFanInput)
+            ? vm.CpuFanSpeed.ToString()
+            : vm.GpuFanSpeed.ToString();
     }
 
     private void RefreshCoolBoost()
@@ -948,7 +1133,26 @@ public sealed partial class DesktopDashboard : Window
             _coolBoostOn = null;
         }
 
-        TogCoolBoost.IsChecked = _coolBoostOn == true;
+        _coolBoostLoading = true;
+        try
+        {
+            TogCoolBoost.IsChecked = _coolBoostOn == true;
+        }
+        finally
+        {
+            _coolBoostLoading = false;
+        }
+
+        UpdateCoolBoostVisibility();
+        var footnoteVisibility = _coolBoostAvailable ? Visibility.Collapsed : Visibility.Visible;
+        if (DashCoolBoostFootnote is not null)
+            DashCoolBoostFootnote.Visibility = footnoteVisibility;
+        if (DashCoolBoostDivider is not null)
+            DashCoolBoostDivider.Visibility = footnoteVisibility;
+    }
+
+    private void UpdateCoolBoostVisibility()
+    {
         CoolBoostCard.Visibility = _coolBoostAvailable && BtnFanMax.IsChecked != true
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -993,12 +1197,18 @@ public sealed partial class DesktopDashboard : Window
 
         _ = Task.Run(() =>
         {
+            // Both reads return null/skip while asleep, so this never wakes the dGPU.
             var current = GpuThermalTarget.Read()?.Current ?? 0;
+            var cap = GpuClockLimit.CurrentCapMhz() ?? 0;
             try
             {
                 Dispatcher.InvokeAsync(() =>
                 {
-                    if (Vm is { } vm) vm.GpuThermalTargetNow = current;
+                    if (Vm is not { } vm) return;
+                    vm.GpuThermalTargetNow = current;
+                    vm.GpuClockCapNow = cap;
+                    vm.UpdateGpuLimitSummary();
+                    RefreshDashStatus();
                 });
             }
             catch (InvalidOperationException)
@@ -1063,10 +1273,11 @@ public sealed partial class DesktopDashboard : Window
 
         var wanted = TogLcdOverdrive.IsChecked == true;
         _overdriveBusy = true;
+        TogLcdOverdrive.IsEnabled = false;
 
         try
         {
-            if (!AcerWmiManager.SetLcdOverdrive(wanted))
+            if (!await Task.Run(() => AcerWmiManager.SetLcdOverdrive(wanted)))
             {
                 Logger.Warn("LCD overdrive: the firmware refused the change.");
                 SetOverdriveToggle(!wanted);
@@ -1077,7 +1288,7 @@ public sealed partial class DesktopDashboard : Window
             for (var attempt = 0; attempt < 3; attempt++)
             {
                 await Task.Delay(120);
-                var applied = AcerWmiManager.GetLcdOverdrive();
+                var applied = await Task.Run(() => AcerWmiManager.GetLcdOverdrive());
 
                 if (applied is { Supported: true, On: var on } && on == wanted)
                     return;
@@ -1095,6 +1306,10 @@ public sealed partial class DesktopDashboard : Window
                     LcdOverdriveRow.Visibility = Visibility.Collapsed;
                 }
             }
+
+            // Every read came back empty: never leave the toggle claiming a state the
+            // firmware never confirmed.
+            if (_overdriveAvailable) SetOverdriveToggle(!wanted);
         }
         catch (Exception ex)
         {
@@ -1104,6 +1319,7 @@ public sealed partial class DesktopDashboard : Window
         finally
         {
             _overdriveBusy = false;
+            TogLcdOverdrive.IsEnabled = _overdriveAvailable;
         }
     }
 
@@ -1127,6 +1343,7 @@ public sealed partial class DesktopDashboard : Window
 
     private void CoolBoost_Toggled(object sender, RoutedEventArgs e)
     {
+        if (_coolBoostLoading) return;
         if (CoolBoostCard.Visibility != Visibility.Visible) return;
 
         var on = TogCoolBoost.IsChecked == true;
@@ -1166,8 +1383,6 @@ public sealed partial class DesktopDashboard : Window
     private LightPage Lighting => _light ??= Add(new LightPage());
     private SetupPage Setup => _setup ??= Add(new SetupPage());
     private ScenesPage Scenes => _scenes ??= Add(new ScenesPage());
-    private AppsPage Apps => _apps ??= Add(new AppsPage());
-    private XpuPage Xpu => _xpu ??= Add(new XpuPage());
 
     private T Add<T>(T page) where T : UIElement
     {
@@ -1188,6 +1403,7 @@ public sealed partial class DesktopDashboard : Window
         DashPage.VerticalScrollBarVisibility = mode;
         _silicon?.SetScrollbars(mode);
         _light?.SetScrollbars(mode);
+        _scenes?.SetScrollbars(mode);
         _setup?.SetScrollbars(mode);
     }
 
@@ -1344,11 +1560,46 @@ public sealed partial class DesktopDashboard : Window
     {
         if (TemperatureCard is null) return;
 
-        TemperatureCard.Visibility = SettingsProfile.Get("ShowTemperatureCard", 1) == 1 ? Visibility.Visible : Visibility.Collapsed;
+        var showTemperature = SettingsProfile.Get("ShowTemperatureCard", 1) == 1;
+        var showFans = SettingsProfile.Get("ShowFansCard", 1) == 1;
+        var showDisplay = SettingsProfile.Get("ShowDisplayCard", 1) == 1;
+
+        TemperatureCard.Visibility = showTemperature ? Visibility.Visible : Visibility.Collapsed;
         PowerSection.Visibility = SettingsProfile.Get("ShowPowerCard", 1) == 1 ? Visibility.Visible : Visibility.Collapsed;
-        DisplayCard.Visibility = SettingsProfile.Get("ShowDisplayCard", 1) == 1 ? Visibility.Visible : Visibility.Collapsed;
-        FanSection.Visibility = SettingsProfile.Get("ShowFansCard", 1) == 1 ? Visibility.Visible : Visibility.Collapsed;
+        DisplayCard.Visibility = showDisplay ? Visibility.Visible : Visibility.Collapsed;
+        FanSection.Visibility = showFans ? Visibility.Visible : Visibility.Collapsed;
+
+        // A collapsed card in a star column leaves its share blank; collapse the column (and
+        // the spacer next to it) to 0 so the visible cards expand into the space.
+        if (RowAColTemperature is not null)
+        {
+            RowAColTemperature.Width = showTemperature ? new GridLength(8, GridUnitType.Star) : new GridLength(0);
+            RowAColFans.Width = showFans ? new GridLength(4, GridUnitType.Star) : new GridLength(0);
+            RowASpacer.Width = showTemperature && showFans ? new GridLength(10) : new GridLength(0);
+        }
+
+        if (RowBColDisplay is not null)
+        {
+            RowBColDisplay.Width = showDisplay ? new GridLength(4, GridUnitType.Star) : new GridLength(0);
+            RowBSpacer2.Width = showDisplay ? new GridLength(10) : new GridLength(0);
+        }
     }
+
+    /// <summary>Normal-window size to show: live bounds when Normal, restore bounds when maximised, else saved.</summary>
+    internal static (int Width, int Height) ResolveNormalSize(
+        bool isNormal, double width, double height, double restoreWidth, double restoreHeight, int savedWidth, int savedHeight)
+    {
+        if (isNormal && width >= 100 && height >= 100)
+            return ((int)Math.Round(width), (int)Math.Round(height));
+        if (restoreWidth >= 100 && restoreHeight >= 100)
+            return ((int)Math.Round(restoreWidth), (int)Math.Round(restoreHeight));
+        return (savedWidth, savedHeight);
+    }
+
+    internal (int Width, int Height) LiveNormalSize() => ResolveNormalSize(
+        WindowState == WindowState.Normal, Width, Height,
+        RestoreBounds.Width, RestoreBounds.Height,
+        SettingsManager.Get("DesktopWidth", 1280), SettingsManager.Get("DesktopHeight", 820));
 
     internal void ResetWindowSize()
     {

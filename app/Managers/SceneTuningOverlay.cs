@@ -44,6 +44,11 @@ internal static class SceneTuningOverlay
     private const string CpuOwnerKey = "SceneTuningCpuOwner";
     private const string CpuSceneKey = "SceneTuningCpuScene";
 
+    private const string BoostAcActiveKey = "SceneTuningBoostAcActive";
+    private const string BoostAcBaseKey = "SceneTuningBoostAcBase";
+    private const string BoostDcActiveKey = "SceneTuningBoostDcActive";
+    private const string BoostDcBaseKey = "SceneTuningBoostDcBase";
+
     private const string GpuActiveKey = "SceneTuningGpuActive";
     private const string GpuProfileKey = "SceneTuningGpuProfile";
     private const string GpuOwnerKey = "SceneTuningGpuOwner";
@@ -109,6 +114,25 @@ internal static class SceneTuningOverlay
         }
     }
 
+    /// <summary>
+    /// Clears the CPU overlay without restoring the snapshot: the caller already wrote the values
+    /// that should stay in force (a dashboard edit becomes the mode's own), so restoring would
+    /// resurrect the pre-scene caps over them.
+    /// </summary>
+    public static void CommitCpu()
+    {
+        lock (Gate)
+        {
+            if (Store.Get(CpuActiveKey, 0) != 1) return;
+
+            var profile = CpuProfile;
+            Store.Delete(CpuBaseKey(profile));
+            Store.Delete(AmdBaseKey(profile));
+            ClearCpuMarkers();
+            Logger.Info($"Scene tuning: scene ended; {profile} CPU limits committed.");
+        }
+    }
+
     /// <summary>Puts the mode's own CPU limits back and clears the overlay markers.</summary>
     public static void EndCpu()
     {
@@ -154,6 +178,27 @@ internal static class SceneTuningOverlay
         }
     }
 
+    /// <summary>
+    /// Clears the GPU overlay without restoring the snapshot: the caller already wrote the values
+    /// that should stay in force (a dashboard edit becomes the mode's own), so restoring would
+    /// resurrect the pre-scene tuning over them.
+    /// </summary>
+    public static void CommitGpu()
+    {
+        lock (Gate)
+        {
+            if (Store.Get(GpuActiveKey, 0) != 1) return;
+
+            var profile = GpuProfile;
+            Store.Delete(Key("SceneTuningGpuCore_", profile));
+            Store.Delete(Key("SceneTuningGpuMemory_", profile));
+            Store.Delete(Key("SceneTuningGpuThermal_", profile));
+            Store.Delete(Key("SceneTuningGpuClock_", profile));
+            ClearGpuMarkers();
+            Logger.Info($"Scene tuning: scene ended; {profile} GPU tuning committed.");
+        }
+    }
+
     /// <summary>Puts the mode's own GPU tuning back and clears the overlay markers.</summary>
     public static void EndGpu()
     {
@@ -167,6 +212,60 @@ internal static class SceneTuningOverlay
             Logger.Info($"Scene tuning: scene ended; {profile} GPU tuning restored.");
         }
     }
+
+    public static bool BoostActive(bool isOnline)
+    {
+        lock (Gate) return Store.Get(BoostActiveKey(isOnline), 0) == 1;
+    }
+
+    /// <summary>Snapshots one side's boost before a scene overrides it; the first snapshot wins.</summary>
+    public static void BeginBoost(bool isOnline, int baseValue)
+    {
+        lock (Gate)
+        {
+            if (Store.Get(BoostActiveKey(isOnline), 0) == 1) return;
+
+            Store.Save(BoostBaseKey(isOnline), baseValue);
+            Store.Save(BoostActiveKey(isOnline), 1);
+            Logger.Info($"Scene tuning: scene took {(isOnline ? "AC" : "DC")} CPU boost (base {baseValue}).");
+        }
+    }
+
+    /// <summary>Clears one side's boost snapshot, returning its base value (-1 when none).</summary>
+    public static bool EndBoost(bool isOnline, out int baseValue)
+    {
+        lock (Gate)
+        {
+            if (Store.Get(BoostActiveKey(isOnline), 0) != 1)
+            {
+                baseValue = -1;
+                return false;
+            }
+
+            var baseline = Store.Get(BoostBaseKey(isOnline), -1);
+            Store.Delete(BoostActiveKey(isOnline));
+            Store.Delete(BoostBaseKey(isOnline));
+            baseValue = baseline;
+            return baseValue >= 0;
+        }
+    }
+
+    /// <summary>Clears both boost snapshots without restoring: a manual Silicon change wins.</summary>
+    public static void CommitBoost()
+    {
+        lock (Gate)
+        {
+            Store.Delete(BoostAcActiveKey);
+            Store.Delete(BoostAcBaseKey);
+            Store.Delete(BoostDcActiveKey);
+            Store.Delete(BoostDcBaseKey);
+            Logger.Info("Scene tuning: scene ended; CPU boost committed.");
+        }
+    }
+
+    private static string BoostActiveKey(bool isOnline) => isOnline ? BoostAcActiveKey : BoostDcActiveKey;
+
+    private static string BoostBaseKey(bool isOnline) => isOnline ? BoostAcBaseKey : BoostDcBaseKey;
 
     /// <summary>
     /// Undoes an overlay left active by a previous session, before the engine starts. A scene applies its

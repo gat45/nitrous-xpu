@@ -27,6 +27,9 @@ internal static class UiTransitionSettings
     /// <summary>Set true by <see cref="UiCapture"/> so offscreen captures render immediately at rest.</summary>
     public static volatile bool ForceOff;
 
+    /// <summary>Test seam: overrides <see cref="SystemParameters.ClientAreaAnimation"/> when set.</summary>
+    internal static bool? ClientAreaAnimationOverride;
+
     public static bool SavedEnabled =>
         _cachedSaved ??= SettingsManager.Get(SettingKey, 1) == 1;
 
@@ -38,7 +41,7 @@ internal static class UiTransitionSettings
     }
 
     public static bool EffectiveEnabled =>
-        !ForceOff && SystemParameters.ClientAreaAnimation && SavedEnabled;
+        !ForceOff && (ClientAreaAnimationOverride ?? SystemParameters.ClientAreaAnimation) && SavedEnabled;
 
     public static void Save(bool enabled)
     {
@@ -358,8 +361,15 @@ public static class SlidingTrack
         host.SizeChanged += (_, _) => SnapToCurrent(state);
         host.IsVisibleChanged += (_, _) =>
         {
-            if (host.IsVisible)
-                SnapToCurrent(state);
+            if (!host.IsVisible) return;
+            SnapToCurrent(state);
+            host.Dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Loaded,
+                new Action(() =>
+                {
+                    if (host.IsVisible)
+                        SnapToCurrent(state);
+                }));
         };
 
         SnapToCurrent(state);
@@ -371,7 +381,7 @@ public static class SlidingTrack
 
     private static void SnapToCurrent(TrackState state)
     {
-        if (FindCheckedRadioButton(state.Host) is { } selected)
+        if (FindCheckedRadioButton(state.Host, state.Host) is { } selected)
             MoveTo(state, selected, animate: false);
         else
             state.Indicator.Visibility = Visibility.Collapsed;
@@ -379,7 +389,7 @@ public static class SlidingTrack
 
     private static void MoveTo(TrackState state, RadioButton selected, bool animate)
     {
-        if (!selected.IsVisible || !state.Host.IsAncestorOf(selected) ||
+        if (!state.Host.IsVisible || !IsShownInHost(selected, state.Host) ||
             selected.ActualWidth < 1.0 || selected.ActualHeight < 1.0)
         {
             state.Indicator.Visibility = Visibility.Collapsed;
@@ -457,16 +467,36 @@ public static class SlidingTrack
         }
     }
 
-    private static RadioButton? FindCheckedRadioButton(DependencyObject root)
+    /// <summary>
+    /// Walks <c>Visibility</c> up the visual tree to <paramref name="host"/> instead of reading
+    /// <see cref="UIElement.IsVisible"/>, because WPF propagates <c>IsVisible</c> top-down and
+    /// children still report <c>false</c> inside the parent's <c>IsVisibleChanged</c> callback.
+    /// </summary>
+    private static bool IsShownInHost(UIElement element, UIElement host)
+    {
+        DependencyObject? current = element;
+        while (current is not null)
+        {
+            if (current is UIElement ui && ui.Visibility != Visibility.Visible)
+                return false;
+            if (ReferenceEquals(current, host))
+                return true;
+            current = VisualTreeHelper.GetParent(current);
+        }
+
+        return false;
+    }
+
+    private static RadioButton? FindCheckedRadioButton(DependencyObject root, UIElement host)
     {
         var count = VisualTreeHelper.GetChildrenCount(root);
         for (var i = 0; i < count; i++)
         {
             var child = VisualTreeHelper.GetChild(root, i);
-            if (child is RadioButton rb && rb.IsChecked == true && rb.IsVisible)
+            if (child is RadioButton rb && rb.IsChecked == true && IsShownInHost(rb, host))
                 return rb;
 
-            if (FindCheckedRadioButton(child) is { } nested)
+            if (FindCheckedRadioButton(child, host) is { } nested)
                 return nested;
         }
 
@@ -533,6 +563,7 @@ public static class ToggleKnobMotion
 
     private static void Apply(CheckBox cb, bool animate)
     {
+        cb.ApplyTemplate();
         if (cb.Template is null)
             return;
 

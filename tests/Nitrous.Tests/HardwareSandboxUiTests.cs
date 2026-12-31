@@ -1,0 +1,215 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using Nitrous.Localization;
+using Nitrous.Managers;
+using Nitrous.Ui.Desktop.Pages;
+using Xunit;
+
+using Size = System.Windows.Size;
+using ComboBox = System.Windows.Controls.ComboBox;
+using CheckBox = System.Windows.Controls.CheckBox;
+using TextBox = System.Windows.Controls.TextBox;
+
+namespace Nitrous.Tests;
+
+/// <summary>
+/// Constructs the real desktop pages under sandbox profiles and replays the two field bugs:
+/// the Intel parse-time crash on the Scenes page, and the stale auto-off refusal that locked
+/// the keyboard timeout box (and the 5-minute write the controller silently drops).
+/// </summary>
+public sealed class HardwareSandboxUiTests
+{
+    private static T Named<T>(FrameworkElement page, string name) where T : class =>
+        Assert.IsType<T>(page.FindName(name));
+
+    [Theory]
+    [InlineData("anv15-52")]
+    [InlineData("an16s-61")]
+    [InlineData("anv15-41")]
+    [InlineData("anv16-41")]
+    public void ScenesPage_Constructs_UnderEveryProfile(string profile)
+    {
+        StaUi.Run(() =>
+        {
+            using var sandbox = HardwareSandbox.Use(profile);
+            var page = new ScenesPage();
+            page.Measure(new Size(1200, 800));
+            page.Arrange(new Rect(0, 0, 1200, 800));
+            Assert.NotNull(page.FindName("ScenesScroller"));
+        });
+    }
+
+    [Fact]
+    public void SetupPage_ChargeOnceButtonExistsUnderProfile()
+    {
+        StaUi.Run(() =>
+        {
+            using var sandbox = HardwareSandbox.Use("anv15-52", new Dictionary<string, object?>
+            {
+                ["ChargeLimit"] = 1
+            });
+            var page = new SetupPage();
+            page.Measure(new Size(1200, 800));
+            page.Arrange(new Rect(0, 0, 1200, 800));
+            var button = Named<System.Windows.Controls.Button>(page, "ChargeOnceButton");
+            Assert.NotNull(button);
+        });
+    }
+
+    [Fact]
+    public void SetupPage_Anv1552_StaleRefusalCleared_AndFullTimeoutListShown()
+    {
+        StaUi.Run(() =>
+        {
+            using var sandbox = HardwareSandbox.Use("anv15-52", new Dictionary<string, object?>
+            {
+                ["KbBacklightTimeout"] = 60,
+                ["KbTimeoutRefused"] = 1,
+                ["KbBrightLevel"] = 50
+            });
+
+            var page = new SetupPage();
+            page.SelectCategory("keys");
+
+            var box = Named<ComboBox>(page, "KeyboardTimeoutBox");
+            StaUi.PumpUntil(() => !page.IsKeyboardRefreshInFlight, 3000);
+
+            Assert.Equal(4, box.Items.Count);
+            Assert.True(box.IsEnabled);
+            Assert.Equal(2, box.SelectedIndex); // 1 minute, as the controller reports
+            Assert.False(SettingsManager.TryGet<int>("KbTimeoutRefused", out _));
+
+            var firmwareCard = Named<Border>(page, "KeyboardFirmwareCard");
+            Assert.Equal(Visibility.Visible, firmwareCard.Visibility);
+            Assert.IsType<CheckBox>(page.FindName("TogBrightnessAtStartup"));
+        });
+    }
+
+    [Fact]
+    public void SetupPage_Anv1552_FiveMinutesMismatch_RevertsAndKeepsEnabled_ThenOneMinuteSaves()
+    {
+        StaUi.Run(() =>
+        {
+            using var sandbox = HardwareSandbox.Use("anv15-52", new Dictionary<string, object?>
+            {
+                ["KbBacklightTimeout"] = 60,
+                ["KbBrightLevel"] = 50
+            });
+
+            var page = new SetupPage();
+            page.SelectCategory("keys");
+
+            var box = Named<ComboBox>(page, "KeyboardTimeoutBox");
+            var status = Named<TextBlock>(page, "KeyboardTimeoutStatus");
+            StaUi.PumpUntil(() => !page.IsKeyboardRefreshInFlight, 3000);
+            Assert.Equal(2, box.SelectedIndex);
+
+            // 5 minutes: the controller answers "done" but keeps reporting 60s, so the page must
+            // say so, revert to the reported value, and stay enabled (the original lock-out bug).
+            box.SelectedIndex = 3;
+            StaUi.PumpUntil(() => status.Visibility == Visibility.Visible && !string.IsNullOrEmpty(status.Text), 3000);
+
+            Assert.Contains(Loc.T("This controller did not store the value."), status.Text);
+            Assert.True(box.IsEnabled);
+            Assert.Equal(4, box.Items.Count);
+            Assert.Equal(2, box.SelectedIndex); // controller-reported 60s
+            Assert.Equal(60, SettingsManager.Get("KbBacklightTimeout", 0));
+            Assert.False(SettingsManager.TryGet<int>("KbTimeoutRefused", out _));
+            Assert.Equal(60, HardwareSandbox.Laptop.ReadKeyboardTimeout()!.Value.TimeoutSeconds);
+
+            // 30 seconds stores on this controller. The handler collapses the status without
+            // clearing its text, so assert visibility, not emptiness.
+            box.SelectedIndex = 1;
+            StaUi.PumpUntil(() => SettingsManager.Get("KbBacklightTimeout", 0) == 30, 3000);
+
+            Assert.Equal(Visibility.Collapsed, status.Visibility);
+            Assert.Equal(1, box.SelectedIndex);
+            Assert.Equal(30, HardwareSandbox.Laptop.ReadKeyboardTimeout()!.Value.TimeoutSeconds);
+
+            // And back to 1 minute.
+            box.SelectedIndex = 2;
+            StaUi.PumpUntil(() => SettingsManager.Get("KbBacklightTimeout", 0) == 60, 3000);
+
+            Assert.Equal(60, HardwareSandbox.Laptop.ReadKeyboardTimeout()!.Value.TimeoutSeconds);
+            Assert.True(box.IsEnabled);
+        });
+    }
+
+    [Theory]
+    [InlineData("anv15-52", Visibility.Visible)]    // EC HID, five brightness levels
+    [InlineData("anv16-41", Visibility.Visible)]    // WMI brightness, five levels
+    [InlineData("anv15-41", Visibility.Collapsed)]  // WMI reduced levels [0,50,100]: control hidden
+    [InlineData("an16s-61", Visibility.Collapsed)]  // lighting controller present: card stays hidden
+    public void SetupPage_KeyboardFirmwareCard_ProfileGating(string profile, Visibility expected)
+    {
+        StaUi.Run(() =>
+        {
+            using var sandbox = HardwareSandbox.Use(profile, new Dictionary<string, object?>
+            {
+                ["KbBacklightTimeout"] = 60,
+                ["KbBrightLevel"] = 50
+            });
+
+            var page = new SetupPage();
+            page.SelectCategory("keys");
+
+            var firmwareCard = Named<Border>(page, "KeyboardFirmwareCard");
+            StaUi.PumpUntil(() => !page.IsKeyboardRefreshInFlight, 3000);
+            page.UpdateLayout();
+            Assert.Equal(expected, firmwareCard.Visibility);
+        });
+    }
+
+    [Fact]
+    public void ScenesPage_DescriptionBoxContentFitsOnFirstRender()
+    {
+        StaUi.Run(() =>
+        {
+            var scene = new Scene { Id = "daily-occasion", Name = "Daily", Description = "Balanced profile for everyday tasks" };
+            var options = new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } };
+            var seed = new Dictionary<string, object?>
+            {
+                [SceneStore.ScenesKey] = JsonSerializer.Serialize(new List<Scene> { scene }, options),
+                ["ScenesSeeded"] = 1
+            };
+            using var sandbox = HardwareSandbox.Use("an16s-61", seed);
+
+            var page = new ScenesPage();
+            page.Visibility = Visibility.Visible;
+            page.OnShown(); // Reload -> OpenEditor assigns the description, as on dashboard open
+            page.Measure(new Size(1400, 900));
+            page.Arrange(new Rect(0, 0, 1400, 900));
+            page.UpdateLayout();
+
+            var desc = Named<TextBox>(page, "SceneDescriptionBox");
+            Assert.Equal(scene.Description, desc.Text);
+            Assert.False(desc.IsKeyboardFocused);
+            desc.ApplyTemplate();
+            var host = Assert.IsType<ScrollViewer>(desc.Template!.FindName("PART_ContentHost", desc));
+            Assert.True(host.ViewportHeight > 0, "Description content host has no viewport height.");
+            Assert.True(host.ViewportHeight >= host.ExtentHeight - 0.01,
+                $"Description text is clipped: viewport {host.ViewportHeight:F2} < extent {host.ExtentHeight:F2}.");
+        });
+    }
+
+    [Fact]
+    public void LightPage_An16s61_OnShownLoadsAsync_AndEnablesContent()
+    {
+        StaUi.Run(() =>
+        {
+            using var sandbox = HardwareSandbox.Use("an16s-61");
+
+            var page = new LightPage();
+            page.OnShown();
+            StaUi.PumpUntil(() => !page.IsLoading, 3000);
+
+            Assert.True(Named<Grid>(page, "LightContent").IsEnabled);
+            Assert.Equal(Loc.T("Controller ready"), Named<TextBlock>(page, "LightStatusTag").Text);
+            Assert.NotEmpty(Named<ComboBox>(page, "KbEffectBox").Items);
+        });
+    }
+}

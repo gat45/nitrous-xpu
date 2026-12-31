@@ -1,9 +1,14 @@
 using System;
 using System.Linq;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using System.Xml.Linq;
 using Nitrous.Localization;
 using Nitrous.Ui;
 using Xunit;
+using Size = System.Windows.Size;
 
 namespace Nitrous.Tests;
 
@@ -196,6 +201,50 @@ public sealed class UiMotionTests
     }
 
     [Fact]
+    public void ToggleCheckedBeforeTemplateAppliedShowsOnAfterLayout()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                // Pack-URI resource load is unavailable in the test host (no WPF Application
+                // registers the pack scheme), so build the real ToggleSwitch template's parts.
+                string xaml =
+                    "<ControlTemplate xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"" +
+                    " xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" TargetType=\"{x:Type CheckBox}\">" +
+                    "<Grid Background=\"Transparent\">" +
+                    "<Border x:Name=\"TrackOn\" Opacity=\"0\"/>" +
+                    "<Grid x:Name=\"Knob\"><Grid.RenderTransform><TranslateTransform x:Name=\"KnobShift\"/></Grid.RenderTransform>" +
+                    "<Border x:Name=\"KnobOn\" Opacity=\"0\"/></Grid></Grid></ControlTemplate>";
+                var template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(xaml);
+                var style = new Style(typeof(System.Windows.Controls.CheckBox));
+                style.Setters.Add(new Setter(System.Windows.Controls.Control.TemplateProperty, template));
+                var cb = new System.Windows.Controls.CheckBox { Style = style };
+                ToggleKnobMotion.SetTravel(cb, 19);
+                cb.IsChecked = true; // fires Checked before the template is applied (first reveal)
+                cb.Measure(new Size(36, 19));
+                cb.Arrange(new Rect(0, 0, 36, 19));
+
+                var shift = Assert.IsType<TranslateTransform>(cb.Template!.FindName("KnobShift", cb));
+                var trackOn = Assert.IsAssignableFrom<UIElement>(cb.Template.FindName("TrackOn", cb));
+                var knobOn = Assert.IsAssignableFrom<UIElement>(cb.Template.FindName("KnobOn", cb));
+                Assert.Equal(ToggleKnobMotion.GetTravel(cb), shift.X);
+                Assert.Equal(1.0, trackOn.Opacity);
+                Assert.Equal(1.0, knobOn.Opacity);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
     public void CompactModernToggleUsesKnobShiftAndSlidingIndicatorsPresent()
     {
         var compact = LoadEmbeddedXaml("Nitrous.Tests.NitrousDashboard.xaml");
@@ -207,6 +256,96 @@ public sealed class UiMotionTests
         Assert.Contains(compact.Descendants().SelectMany(e => e.Attributes()), a =>
             a.Name.LocalName == "SlidingTrack.Mode" && a.Value == "BottomBar");
         Assert.Contains(setup.Descendants().SelectMany(e => e.Attributes()), a =>
-            a.Name.LocalName == "SlidingTrack.Mode" && a.Value == "LeftBar");
+            a.Name.LocalName == "SlidingTrack.Mode" && a.Value == "BottomBar");
+    }
+
+    [Fact]
+    public void SlidingTrackRestoresIndicatorAfterParentCollapsedAndReopened()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            System.Windows.Interop.HwndSource? source = null;
+            try
+            {
+                const int wsPopup = unchecked((int)0x80000000);
+                const int wsVisible = 0x10000000;
+                var parameters = new System.Windows.Interop.HwndSourceParameters("SlidingTrackTest")
+                {
+                    PositionX = -10000,
+                    PositionY = -10000,
+                    Width = 240,
+                    Height = 60,
+                    WindowStyle = wsPopup | wsVisible
+                };
+                source = new System.Windows.Interop.HwndSource(parameters);
+
+                var tab1 = new System.Windows.Controls.RadioButton { Width = 80, Height = 30, GroupName = "G" };
+                var tab2 = new System.Windows.Controls.RadioButton { Width = 80, Height = 30, GroupName = "G", IsChecked = true };
+                var strip = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+                strip.Children.Add(tab1);
+                strip.Children.Add(tab2);
+
+                var border = new Border { Height = 34, Child = strip };
+                SlidingTrack.SetMode(border, SlidingTrackMode.BottomBar);
+
+                var page = new Grid { Width = 200, Height = 40 };
+                page.Children.Add(border);
+                source.RootVisual = page;
+
+                PumpDispatcher(System.Windows.Threading.DispatcherPriority.Loaded);
+
+                var host = Assert.IsType<Grid>(border.Child);
+                var indicator = host.Children.OfType<Border>().Single();
+                var shift = Assert.IsType<TranslateTransform>(indicator.RenderTransform);
+
+                Assert.Equal(Visibility.Visible, indicator.Visibility);
+                Assert.True(indicator.Width > 0, $"expected indicator.Width > 0, got {indicator.Width}");
+                Assert.True(shift.X > 80, $"expected indicator over tab2 (X > 80), got {shift.X}");
+
+                // Navigate away (collapse parent page) and return (make visible again).
+                page.Visibility = Visibility.Collapsed;
+                PumpDispatcher(System.Windows.Threading.DispatcherPriority.Loaded);
+
+                page.Visibility = Visibility.Visible;
+                Assert.Equal(Visibility.Visible, indicator.Visibility);
+                Assert.True(indicator.Width > 0, $"expected immediate indicator.Width > 0, got {indicator.Width}");
+                Assert.True(shift.X > 80, $"expected immediate indicator over tab2 (X > 80), got {shift.X}");
+
+                PumpDispatcher(System.Windows.Threading.DispatcherPriority.Loaded);
+                Assert.Equal(Visibility.Visible, indicator.Visibility);
+                Assert.True(indicator.Width > 0, $"expected settled indicator.Width > 0, got {indicator.Width}");
+                Assert.True(shift.X > 80, $"expected settled indicator over tab2 (X > 80), got {shift.X}");
+
+                // A genuinely collapsed checked tab must still hide the indicator.
+                tab2.Visibility = Visibility.Collapsed;
+                page.Visibility = Visibility.Collapsed;
+                PumpDispatcher(System.Windows.Threading.DispatcherPriority.Loaded);
+                page.Visibility = Visibility.Visible;
+                PumpDispatcher(System.Windows.Threading.DispatcherPriority.Loaded);
+                Assert.Equal(Visibility.Collapsed, indicator.Visibility);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                source?.Dispose();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+    }
+
+    private static void PumpDispatcher(System.Windows.Threading.DispatcherPriority priority)
+    {
+        var frame = new System.Windows.Threading.DispatcherFrame();
+        System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+            priority,
+            new Action(() => frame.Continue = false));
+        System.Windows.Threading.Dispatcher.PushFrame(frame);
     }
 }
