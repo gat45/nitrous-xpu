@@ -45,6 +45,13 @@ public static class AppLauncher
         var art = Path.Combine(desktop, "artlite");
         var flmDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "flm");
         var models = Path.Combine(desktop, "work", "bench-rentable", "models");
+        var qwen4Dir = Path.Combine(desktop, "PolyStrata-gguf");
+        var qwen4 = Path.Combine(qwen4Dir, "Qwen4-35B-A3B-OBLITERATED-UD-IQ4_XS-Q8PLE-00001-of-00002.gguf");
+        // ArtLite runs Qwen4 from the desktop PolyStrata-gguf folder when it is there, else Qwen3.5-4B.
+        var artModel = File.Exists(qwen4) ? qwen4 : Path.Combine(models, "Qwen3.5-4B-Q4_K_M.gguf");
+        var artModelId = Path.GetFileName(artModel);
+        var artDisplay = File.Exists(qwen4) ? "Qwen4 35B (ArtLite NPU)" : "Qwen3.5 4B (ArtLite NPU)";
+        var artContext = File.Exists(qwen4) ? 16384 : 4096;
 
         var list = new List<AppEntry>
         {
@@ -87,9 +94,11 @@ public static class AppLauncher
             new()
             {
                 Name = "ArtLite (NPU, port 8081)",
-                Description = "Serveur ArtLite/Qwen3.5-4B sur le NPU (models\\Qwen3.5-4B-Q4_K_M.gguf).",
+                Description = File.Exists(qwen4)
+                    ? $"Serveur ArtLite/Qwen4-35B sur le NPU (PolyStrata-gguf\\{artModelId})."
+                    : "Serveur ArtLite/Qwen3.5-4B sur le NPU (models\\Qwen3.5-4B-Q4_K_M.gguf).",
                 Exe = Path.Combine(art, ".venv", "Scripts", "artlite-server.exe"),
-                Arguments = $"-m \"{Path.Combine(models, "Qwen3.5-4B-Q4_K_M.gguf")}\" -c 4096 --port 8081 --no-ui",
+                Arguments = $"-m \"{artModel}\" -c {artContext} --port 8081 --no-ui",
                 WorkingDir = art,
                 Folder = art,
                 Port = 8081,
@@ -127,7 +136,7 @@ public static class AppLauncher
             }
         };
         list.AddRange(FlmEntries(flmDir));
-        list.AddRange(AgentEntries(poly, art, flmDir, models));
+        list.AddRange(AgentEntries(poly, art, flmDir, artModel, artModelId, artDisplay, artContext));
         return list;
     }
 
@@ -137,7 +146,8 @@ public static class AppLauncher
     /// started first when its port does not answer. OpenCode reads OPENCODE_CONFIG; pi reads
     /// PI_CODING_AGENT_DIR, so each row has its own small config and never changes the global one.
     /// </summary>
-    private static IEnumerable<AppEntry> AgentEntries(string poly, string art, string flmDir, string models)
+    private static IEnumerable<AppEntry> AgentEntries(string poly, string art, string flmDir,
+        string artModel, string artModelId, string artDisplay, int artContext)
     {
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var dir = Path.Combine(local, "Nitrous", "agents");
@@ -151,8 +161,8 @@ public static class AppLauncher
                 $"start \"\" /min /D \"{poly}\" \"{Path.Combine(poly, "START-HERE.bat")}\""),
             new AgentBackend(
                 "artlite", "ArtLite", 8081, art,
-                "Qwen3.5-4B-Q4_K_M.gguf", "Qwen3.5 4B (ArtLite NPU)", 4096, 4096,
-                $"set \"XILINX_XRT=\" & start \"\" /min /D \"{art}\" \"{Path.Combine(art, ".venv", "Scripts", "artlite-server.exe")}\" -m \"{Path.Combine(models, "Qwen3.5-4B-Q4_K_M.gguf")}\" -c 4096 --port 8081 --no-ui"),
+                artModelId, artDisplay, artContext, File.Exists(artModel) && artModelId != "Qwen3.5-4B-Q4_K_M.gguf" ? 8192 : 4096,
+                $"set \"XILINX_XRT=\" & start \"\" /min /D \"{art}\" \"{Path.Combine(art, ".venv", "Scripts", "artlite-server.exe")}\" -m \"{artModel}\" -c {artContext} --port 8081 --no-ui"),
             new AgentBackend(
                 "flm", "FLM", 52625, flmDir,
                 "qwen4-lowmem:35b-a3b", "Qwen4 35B (FLM NPU)", 131072, 8192,
@@ -266,11 +276,18 @@ public static class AppLauncher
             "setlocal\r\n" +
             $"title {agent} - {backend.Label}\r\n" +
             $"{health}\r\n" +
-            "if errorlevel 1 (\r\n" +
-            $"  echo {backend.Label} n'est pas demarre. Demarrage du serveur...\r\n" +
-            $"  {backend.StartCommand}\r\n" +
-            "  ping -n 4 127.0.0.1 >nul\r\n" +
-            ")\r\n" +
+            "if not errorlevel 1 goto ready\r\n" +
+            $"echo {backend.Label} n'est pas demarre. Demarrage du serveur...\r\n" +
+            $"{backend.StartCommand}\r\n" +
+            "set \"tries=0\"\r\n" +
+            ":wait\r\n" +
+            $"{health}\r\n" +
+            "if not errorlevel 1 goto ready\r\n" +
+            "set /a tries+=1\r\n" +
+            "if %tries% GEQ 90 goto ready\r\n" +
+            "ping -n 2 127.0.0.1 >nul\r\n" +
+            "goto wait\r\n" +
+            ":ready\r\n" +
             (envLine.Length > 0 ? $"{envLine}\r\n" : "") +
             $"cd /d \"{startDir}\"\r\n" +
             $"where {exeName} >nul 2>nul\r\n" +
