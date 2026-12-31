@@ -261,7 +261,13 @@ public sealed class TrayApplication : ApplicationContext
         SystemEvents.PowerModeChanged += OnPowerStateChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
-        _ = Task.Run(() => UpdateManager.CheckForUpdatesAsync(true, ExitFromAnyThread));
+        // Local fork: no automatic update at startup. The official release would replace this
+        // build (XPU tab, APPS page). The tray menu still offers "Check for Updates...".
+        // _ = Task.Run(() => UpdateManager.CheckForUpdatesAsync(true, ExitFromAnyThread));
+
+        // "Admin once": keep the elevated task pointed at the exe that runs now.
+        if (ElevationManager.OnceEnabled)
+            _ = Task.Run(() => ElevationManager.EnsureTask(Application.ExecutablePath));
 
         // Test builds and a moved exe leave the startup task on an old path. Fix it silently: the
         // task existing is the user's "run on startup is on".

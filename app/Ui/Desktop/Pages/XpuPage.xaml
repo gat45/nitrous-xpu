@@ -1,0 +1,50 @@
+<UserControl x:Class="Nitrous.Ui.Desktop.Pages.XpuPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:Nitrous.Localization"
+             xmlns:controls="clr-namespace:Nitrous.Ui.Controls"
+             Visibility="Collapsed"
+             UseLayoutRounding="True" SnapsToDevicePixels="True"
+             TextOptions.TextFormattingMode="Display"
+             FontFamily="{DynamicResource AppFontFamily}">
+    <Grid x:Name="XpuRoot">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0" Margin="20,10,20,8">
+            <StackPanel>
+                <TextBlock x:Name="EyebrowText" FontSize="8" FontWeight="Bold" Margin="0,0,0,6"
+                           Foreground="{DynamicResource TextDimBrush}" Text="TELEMETRY"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                    <controls:TrackedTextBlock x:Name="TitleText" Style="{StaticResource PageTitle}" Text="XPU"/>
+                    <TextBlock x:Name="SubtitleText" FontSize="10" Margin="8,0,0,2" VerticalAlignment="Bottom"
+                               Foreground="{DynamicResource TextDimBrush}" Text="NPU, 880M, GPU and CPU in one place."/>
+                </StackPanel>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                <TextBlock x:Name="UpdatedText" VerticalAlignment="Center" FontSize="9.5" Margin="0,0,8,0"
+                           Foreground="{DynamicResource TextDimBrush}" Text=""/>
+                <Button x:Name="RefreshButton" Style="{StaticResource SmallButton}" Content="Refresh"
+                        Height="26" Padding="12,0" Click="Refresh_Click"/>
+            </StackPanel>
+        </Grid>
+
+        <Border Grid.Row="0" Height="1" Margin="0,4,0,0" VerticalAlignment="Bottom" Background="{DynamicResource LineBrush}"/>
+
+        <ScrollViewer Grid.Row="1" Margin="20,8,20,12"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      BorderThickness="0" FocusVisualStyle="{x:Null}" PanningMode="VerticalOnly">
+            <ScrollViewer.Resources>
+                <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource DarkScrollBar}"/>
+            </ScrollViewer.Resources>
+            <StackPanel>
+                <TextBlock x:Name="StatusText" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,8"
+                           Foreground="{DynamicResource TextMutedBrush}" Text=""/>
+
+                <StackPanel x:Name="CardsHost"/>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

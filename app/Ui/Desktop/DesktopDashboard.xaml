@@ -310,7 +310,20 @@
 									                           HorizontalAlignment="Center" Margin="0,5,0,0"/>
 								</StackPanel>
 							</Button>
-						</Grid>						<Grid Margin="0,0,0,4">
+						</Grid>
+							<Grid Margin="0,0,0,4">
+								<Button x:Name="NavXpuBtn" Style="{StaticResource RailButtonStyle}" Click="NavXpuBtn_Click" ToolTip="{loc:Tr S0688}">
+									<StackPanel>
+										<Path x:Name="NavXpuIcon" Data="{StaticResource IconCpu}" Stretch="Uniform" Width="17" Height="17"
+										      HorizontalAlignment="Center" Fill="{DynamicResource AccentBrush}"/>
+										<controls:TrackedTextBlock x:Name="NavXpuText" Text="{loc:Tr S0688}" Tracking="0.12" FontSize="8" FontWeight="Bold"
+										                           FontFamily="{DynamicResource UiFontFamily}"
+										                           Foreground="{DynamicResource AccentBrush}"
+										                           HorizontalAlignment="Center" Margin="0,5,0,0"/>
+									</StackPanel>
+								</Button>
+							</Grid>
+						<Grid Margin="0,0,0,4">
 							<Button x:Name="NavKeyboardBtn" Style="{StaticResource RailButtonStyle}" Click="NavKeyboardBtn_Click" ToolTip="{loc:Tr S0434}">
 								<StackPanel>
 									<Path x:Name="NavKeyboardIcon" Data="{StaticResource IconKeyboard}" Stretch="Uniform" Width="17" Height="17"
@@ -335,6 +348,18 @@
 									</Button>
 								</Grid>
 							<Grid Margin="0,0,0,4">
+							<Button x:Name="NavAppsBtn" Style="{StaticResource RailButtonStyle}" Click="NavAppsBtn_Click" ToolTip="{loc:Tr S0686}">
+								<StackPanel>
+									<Path x:Name="NavAppsIcon" Data="{StaticResource IconBolt}" Stretch="Uniform" Width="17" Height="17"
+									      HorizontalAlignment="Center" Fill="{DynamicResource AccentBrush}"/>
+									<controls:TrackedTextBlock x:Name="NavAppsText" Text="{loc:Tr S0686}" Tracking="0.12" FontSize="8" FontWeight="Bold"
+									                           FontFamily="{DynamicResource UiFontFamily}"
+									                           Foreground="{DynamicResource AccentBrush}"
+									                           HorizontalAlignment="Center" Margin="0,5,0,0"/>
+								</StackPanel>
+							</Button>
+						</Grid>
+						<Grid Margin="0,0,0,4">
 							<Button x:Name="NavSetBtn" Style="{StaticResource RailButtonStyle}" Click="NavSetBtn_Click" ToolTip="{loc:Tr S0436}">
 								<StackPanel>
 									<Path x:Name="NavSetIcon" Data="{StaticResource IconGear}" Stretch="Uniform" Width="17" Height="17"

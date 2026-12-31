@@ -261,6 +261,21 @@ public static class DiagnosticsCollector
                 WriteJson(temporaryDirectory, "gpu.json", gpu);
             }
 
+            progress?.Report(Loc.T("Reading the XPU observer..."));
+            var xpu = await CollectSectionAsync(
+                "xpu",
+                () => Task.Run(CollectXpuSnapshot, cancellationToken),
+                GpuTimeout,
+                errors,
+                cancellationToken).ConfigureAwait(false);
+
+            if (xpu != null)
+            {
+                report["xpu"] = xpu;
+                WriteJson(temporaryDirectory, "xpu.json", xpu);
+                WriteText(temporaryDirectory, "xpu.txt", BuildXpuText(xpu));
+            }
+
             progress?.Report(Loc.T("Collecting recent event-log excerpts..."));
             var events = await CollectSectionAsync(
                 "events",
@@ -778,6 +793,116 @@ public static class DiagnosticsCollector
         if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
 
         File.WriteAllText(path, DiagnosticsRedactor.Redact(content), new UTF8Encoding(false));
+    }
+
+    /// <summary>
+    /// XPU data for the bundle: the observer's structured snapshot, the NPU power mode from
+    /// xrt-smi and the raw nvidia-smi answer. Everything the XPU and SILICON pages show.
+    /// </summary>
+    private static Dictionary<string, object?> CollectXpuSnapshot()
+    {
+        var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["observerAvailable"] = NpuObserver.Available,
+            ["observerSource"] = NpuObserver.Available ? "found" : "missing"
+        };
+
+        var snapshot = NpuObserver.ReadSnapshot();
+        if (snapshot.Error is not null)
+        {
+            result["error"] = snapshot.Error;
+        }
+        else
+        {
+            result["devices"] = new[]
+            {
+                DeviceSnapshot(snapshot.Npu),
+                DeviceSnapshot(snapshot.Dgpu),
+                DeviceSnapshot(snapshot.Igpu),
+                DeviceSnapshot(snapshot.Cpu),
+                DeviceSnapshot(snapshot.Processes),
+                DeviceSnapshot(snapshot.Reference)
+            };
+        }
+
+        try { result["npuMode"] = NpuControl.ReadMode() ?? "unavailable"; }
+        catch (Exception ex) { result["npuMode"] = "error: " + ex.Message; }
+
+        result["nvidiaSmi"] = RunTool(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "nvidia-smi.exe"),
+            "--query-gpu=name,temperature.gpu,utilization.gpu,power.draw,memory.used,memory.total",
+            "--format=csv");
+        result["xrtSmi"] = RunTool(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "AMD", "xrt-smi.exe"),
+            "examine", "-r", "platform");
+        return result;
+    }
+
+    private static Dictionary<string, object?> DeviceSnapshot(XpuDevice device) => new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["title"] = device.Title,
+        ["subtitle"] = device.Subtitle,
+        ["metrics"] = device.Metrics.Select(metric => new Dictionary<string, object?>
+        {
+            ["label"] = metric.Label,
+            ["value"] = metric.Value,
+            ["unit"] = metric.Unit,
+            ["fraction"] = metric.Fraction
+        }).ToArray(),
+        ["details"] = device.Details.ToArray()
+    };
+
+    private static string BuildXpuText(Dictionary<string, object?> xpu)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("Nitrous XPU snapshot");
+        builder.AppendLine("=====================");
+        builder.AppendLine("xpu-observer: " + (xpu.TryGetValue("observerAvailable", out var available) ? available : "?"));
+        builder.AppendLine("NPU mode: " + (xpu.TryGetValue("npuMode", out var mode) ? mode : "?"));
+        builder.AppendLine();
+        builder.AppendLine("--- xpu-observer summary ---");
+        builder.AppendLine(NpuObserver.ReadSummary() ?? "not available");
+        builder.AppendLine();
+        builder.AppendLine("--- nvidia-smi ---");
+        builder.AppendLine(xpu.TryGetValue("nvidiaSmi", out var smi) ? smi?.ToString() ?? "" : "");
+        builder.AppendLine("--- xrt-smi ---");
+        builder.AppendLine(xpu.TryGetValue("xrtSmi", out var xrt) ? xrt?.ToString() ?? "" : "");
+        return builder.ToString();
+    }
+
+    private static string RunTool(string executable, params string[] arguments)
+    {
+        try
+        {
+            if (!File.Exists(executable) && !executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                executable = executable;
+            var psi = new ProcessStartInfo(executable)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                StandardErrorEncoding = Encoding.UTF8,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+            foreach (var argument in arguments) psi.ArgumentList.Add(argument);
+            using var process = Process.Start(psi);
+            if (process is null) return "(did not start)";
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(10000))
+            {
+                try { process.Kill(true); } catch { }
+                return "(timeout after 10 s)";
+            }
+            var text = stdout.GetAwaiter().GetResult();
+            var error = stderr.GetAwaiter().GetResult();
+            return string.IsNullOrWhiteSpace(error) ? text.Trim() : text.Trim() + Environment.NewLine + error.Trim();
+        }
+        catch (Exception ex)
+        {
+            return "(error: " + ex.Message + ")";
+        }
     }
 
     private static string GetZipPath()

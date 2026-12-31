@@ -36,8 +36,11 @@ internal static class PawnIo
     private static readonly Channel AmdMsr = new("Nitrous.assets.pawnio.AMDFamily17.bin", "AMDFamily17");
     private static readonly Channel Mchbar = new("Nitrous.assets.pawnio.IntelMCHBAR.bin", "IntelMCHBAR");
     private static readonly Channel RyzenSmu = new("Nitrous.assets.pawnio.RyzenSMU.bin", "RyzenSMU");
+    private static readonly Channel Ec = new("Nitrous.assets.pawnio.LpcACPIEC.bin", "LpcACPIEC");
 
     private static bool? _installed;
+    private static IntPtr _driverKeepAlive;
+    private static bool _driverStartTried;
 
     /// <summary>Whether this is an Intel package (MSR 0x610 / MCHBAR 0x59A0).</summary>
     public static bool HasIntelCpu => CpuVendor.Kind == CpuVendorKind.Intel;
@@ -59,7 +62,19 @@ internal static class PawnIo
             {
                 using var key = Registry.LocalMachine.OpenSubKey(
                     @"SYSTEM\CurrentControlSet\Services\PawnIO");
-                _installed = key is not null;
+                if (key is not null)
+                {
+                    _installed = true;
+                }
+                else
+                {
+                    // PawnIO 2.x loads its driver on demand: there is no permanent Services\PawnIO
+                    // key, only the uninstall entry. Without this fallback a working PawnIO was
+                    // reported as missing and every SMU/MSR feature stayed disabled.
+                    using var uninstall = Registry.LocalMachine.OpenSubKey(
+                        @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO");
+                    _installed = uninstall is not null;
+                }
             }
             catch
             {
@@ -136,6 +151,30 @@ internal static class PawnIo
             RyzenSmu.Close();
     }
 
+    /// <summary>
+    /// Reads one I/O port through the LpcACPIEC module. Used for the ACPI EC data/status
+    /// ports (0x62/0x66) by <see cref="AcerEcRam"/>. Null when PawnIO or the module is missing.
+    /// </summary>
+    public static byte? ReadIoPort(byte port)
+    {
+        lock (Gate)
+        {
+            if (!IsInstalled) return null;
+            var cells = ExecuteCells(Ec, "ioctl_pio_read", 1, closeOnAllErrors: true, port);
+            return cells is { Length: > 0 } ? (byte)(cells[0] & 0xFF) : null;
+        }
+    }
+
+    /// <summary>Writes one I/O port through the LpcACPIEC module. Only the EC protocol calls this.</summary>
+    public static bool WriteIoPort(byte port, byte value)
+    {
+        lock (Gate)
+        {
+            if (!IsInstalled) return false;
+            return ExecuteCells(Ec, "ioctl_pio_write", 0, closeOnAllErrors: true, port, value) is not null;
+        }
+    }
+
     /// <summary>Closes all open PawnIO module handles cleanly.</summary>
     public static void CloseAll()
     {
@@ -145,6 +184,7 @@ internal static class PawnIo
             AmdMsr.Close();
             Mchbar.Close();
             RyzenSmu.Close();
+            Ec.Close();
         }
     }
 
@@ -226,7 +266,17 @@ internal static class PawnIo
             if (status < 0 || rawHandle == IntPtr.Zero)
             {
                 Logger.Info($"PawnIO: NtOpenFile returned 0x{status:X8}.");
-                return null;
+
+                // PawnIO 2.x has no permanent service: PawnIOLib.dll starts the driver on demand
+                // when pawnio_open_win32 runs. Hold one handle open for the process lifetime and
+                // retry; without this every direct NtOpenFile fails with 0xC0000034.
+                if (unchecked((uint)status) == 0xC0000034 && TryStartDriver())
+                {
+                    status = Native.NtOpenFile(out rawHandle, access, ref attributes, out _, share, 0);
+                    Logger.Info($"PawnIO: NtOpenFile retry after PawnIOLib start returned 0x{status:X8}.");
+                }
+
+                if (status < 0 || rawHandle == IntPtr.Zero) return null;
             }
 
             return new SafeFileHandle(rawHandle, ownsHandle: true);
@@ -235,6 +285,46 @@ internal static class PawnIo
         {
             Native.FreeUnicode(name);
         }
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int PawnIoOpenFn(out IntPtr handle);
+
+    private static bool TryStartDriver()
+    {
+        if (_driverStartTried) return _driverKeepAlive != IntPtr.Zero;
+        _driverStartTried = true;
+
+        try
+        {
+            foreach (var variable in new[] { "ProgramW6432", "ProgramFiles", "ProgramFiles(x86)" })
+            {
+                var root = Environment.GetEnvironmentVariable(variable);
+                if (string.IsNullOrEmpty(root)) continue;
+                var library = Path.Combine(root, "PawnIO", "PawnIOLib.dll");
+                if (!File.Exists(library)) continue;
+
+                var module = LoadLibraryW(library);
+                if (module == IntPtr.Zero) continue;
+                var proc = GetProcAddress(module, "pawnio_open_win32");
+                if (proc == IntPtr.Zero) continue;
+
+                var open = Marshal.GetDelegateForFunctionPointer<PawnIoOpenFn>(proc);
+                var hr = open(out var handle);
+                Logger.Info($"PawnIO: PawnIOLib pawnio_open_win32 returned 0x{hr:X8}.");
+                if (hr >= 0 && handle != IntPtr.Zero)
+                {
+                    _driverKeepAlive = handle;
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn("PawnIO: could not start the driver through PawnIOLib: " + ex.Message);
+        }
+
+        return false;
     }
 
     private static bool LoadModule(SafeFileHandle device, string resource, string name)
@@ -289,6 +379,12 @@ internal static class PawnIo
             Device = null;
         }
     }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadLibraryW(string path);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetProcAddress(IntPtr module, string name);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool DeviceIoControl(SafeFileHandle device, uint code,

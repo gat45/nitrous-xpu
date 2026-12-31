@@ -473,6 +473,53 @@
 								</controls:ChamferedBorder>
 							</StackPanel>
 
+							<!-- ===================================================== EC / NPU (AN16S-61 reverse notes) -->
+							<controls:ChamferedBorder Style="{StaticResource DashPanel}" Margin="0,0,0,8">
+								<StackPanel>
+									<StackPanel Orientation="Horizontal">
+										<Border Width="3" Height="11" Margin="0,0,7,0" Background="{DynamicResource AccentBrush}"/>
+										<controls:TrackedTextBlock Style="{StaticResource CardTitle}" Text="EC RAM / NPU"/>
+									</StackPanel>
+									<TextBlock x:Name="EcStatusText" Margin="0,8,0,0" FontSize="9.5" LineHeight="14" TextWrapping="Wrap"
+									           Foreground="{DynamicResource TextMutedBrush}"
+									           Text="EC RAM through PawnIO LpcACPIEC (AN16S-61 notes: profile 0x86, PL1/PL2 0x14-0x17, ACTP 0x6D)."/>
+									<WrapPanel Margin="0,6,0,0">
+										<Button Content="Read EC" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="EcRead_Click"/>
+										<Button Content="ACTP 180 W" Style="{StaticResource AccentButton}" Margin="0,0,6,4" Click="Actp180_Click"/>
+										<Button Content="ACTP 135 W" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="ActpStock_Click"/>
+									</WrapPanel>
+									<WrapPanel Margin="0,2,0,0">
+										<Button Content="PL Stock" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="PlPreset_Click" Tag="stock"/>
+										<Button Content="PL Boost" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="PlPreset_Click" Tag="boost"/>
+										<Button Content="PL Perf" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="PlPreset_Click" Tag="perf"/>
+										<Button Content="PL Max" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="PlPreset_Click" Tag="max"/>
+									</WrapPanel>
+									<WrapPanel Margin="0,2,0,0">
+										<Button Content="Profile Eco" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="EcProfile_Click" Tag="eco"/>
+										<Button Content="Profile Balanced" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="EcProfile_Click" Tag="balanced"/>
+										<Button Content="Profile Perf" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="EcProfile_Click" Tag="performance"/>
+										<Button Content="Profile Turbo" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="EcProfile_Click" Tag="turbo"/>
+									</WrapPanel>
+									<TextBlock x:Name="GpuPowerStatusText" Margin="0,8,0,0" FontSize="9.5" LineHeight="14" TextWrapping="Wrap"
+									           Foreground="{DynamicResource TextMutedBrush}"
+									           Text="GPU power (PCF Bank 5 runtime): read to check the current cap."/>
+									<WrapPanel Margin="0,4,0,0">
+										<Button Content="GPU Power Read" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="GpuPowerRead_Click"/>
+										<Button Content="GPU 115 W" Style="{StaticResource AccentButton}" Margin="0,0,6,4" Click="GpuPower115_Click"/>
+										<Button Content="GPU 130 W (ROM override)" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="GpuPower130_Click"/>
+										<Button Content="GPU Default (95 W)" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="GpuPowerDefault_Click"/>
+									</WrapPanel>
+									<TextBlock x:Name="NpuStatusText" Margin="0,8,0,0" FontSize="9.5" LineHeight="14" TextWrapping="Wrap"
+									           Foreground="{DynamicResource TextMutedBrush}" Text="NPU: xrt-smi / XPU Observer"/>
+									<WrapPanel Margin="0,6,0,0">
+										<Button Content="NPU Read" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="NpuRead_Click"/>
+										<Button Content="NPU Performance" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="NpuMode_Click" Tag="performance"/>
+										<Button Content="NPU Turbo" Style="{StaticResource AccentButton}" Margin="0,0,6,4" Click="NpuMode_Click" Tag="turbo"/>
+										<Button Content="XPU Observer" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="NpuObserver_Click"/>
+									</WrapPanel>
+								</StackPanel>
+							</controls:ChamferedBorder>
+
 							<!-- ===================================================== GPU COLUMN -->
 							<StackPanel x:Name="SiliconGpuColumn" Grid.Column="2">
 								<controls:ChamferedBorder Style="{StaticResource DashPanel}" Margin="0,0,0,8">

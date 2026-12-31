@@ -55,6 +55,10 @@
 		                  LogicalName="Nitrous.assets.pawnio.IntelMCHBAR.bin" />
 		<EmbeddedResource Include="..\assets\pawnio\RyzenSMU.bin" Link="assets\pawnio\RyzenSMU.bin"
 		                  LogicalName="Nitrous.assets.pawnio.RyzenSMU.bin" />
+		<!-- LpcACPIEC from PawnIO.Modules: ACPI EC ports 0x62/0x66, for the direct EC RAM access
+		     (AN16S-61 reverse notes: profile 0x86, PL1/PL2 0x14-0x17, ACTP 0x6D). -->
+		<EmbeddedResource Include="..\assets\pawnio\LpcACPIEC.bin" Link="assets\pawnio\LpcACPIEC.bin"
+		                  LogicalName="Nitrous.assets.pawnio.LpcACPIEC.bin" />
 		<EmbeddedResource Include="Localization\strings.*.json"
 		                  LogicalName="Nitrous.Localization.%(Filename)%(Extension)"
 		                  WithCulture="false" />

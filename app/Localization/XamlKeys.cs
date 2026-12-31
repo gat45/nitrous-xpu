@@ -692,6 +692,11 @@ internal static class XamlKeys
         ["S0683"] = "Play subtle hover micro-motions on navigation, titlebar and action icons.",
         ["S0684"] = "Window transitions",
         ["S0685"] = "Fade the dashboard smoothly when opening or closing.",
+        ["S0686"] = "APPS",
+        ["S0687"] = "Start and stop the local AI tools.",
+        ["S0688"] = "XPU",
+        ["S0689"] = "Admin approval once",
+        ["S0690"] = "Creates a scheduled task that starts Nitrous as administrator. After the first UAC approval, Nitrous starts without the prompt. Turn it off to delete the task.",
     };
 
     public static bool TryGet(string id, out string source) => Map.TryGetValue(id, out source!);

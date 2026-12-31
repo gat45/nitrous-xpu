@@ -54,6 +54,8 @@ public sealed partial class DesktopDashboard : Window
     private LightPage? _light;
     private SetupPage? _setup;
     private ScenesPage? _scenes;
+    private AppsPage? _apps;
+    private XpuPage? _xpu;
 
     private int _page;
 
@@ -173,7 +175,7 @@ public sealed partial class DesktopDashboard : Window
         // "desktop-dash-windowed" restores the window so the windowed chrome can be checked.
         if (key.Contains("windowed")) WindowState = WindowState.Normal;
 
-        ShowPage(key.Contains("silicon") ? 1 : key.Contains("light") ? 2 : key.Contains("scene") ? 3 : key.Contains("setup") ? 4 : 0);
+        ShowPage(key.Contains("xpu") ? 6 : key.Contains("apps") ? 5 : key.Contains("silicon") ? 1 : key.Contains("light") ? 2 : key.Contains("scene") ? 3 : key.Contains("setup") ? 4 : 0);
 
         // "desktop-scenes-editor" opens the editor on the first scene, for the site shot.
         if (key.Contains("editor")) _scenes?.ShowEditorForCapture();
@@ -625,6 +627,8 @@ public sealed partial class DesktopDashboard : Window
     private void NavKeyboardBtn_Click(object sender, RoutedEventArgs e) => ShowPage(2);
     private void NavScenesBtn_Click(object sender, RoutedEventArgs e) => ShowPage(3);
     private void NavSetBtn_Click(object sender, RoutedEventArgs e) => ShowPage(4);
+    private void NavAppsBtn_Click(object sender, RoutedEventArgs e) => ShowPage(5);
+    private void NavXpuBtn_Click(object sender, RoutedEventArgs e) => ShowPage(6);
 
     private void GotoSilicon_Click(object sender, RoutedEventArgs e) => ShowPage(1);
 
@@ -637,6 +641,8 @@ public sealed partial class DesktopDashboard : Window
         2 => Lighting,
         3 => Scenes,
         4 => Setup,
+        5 => Apps,
+        6 => Xpu,
         _ => DashPage
     };
 
@@ -672,6 +678,12 @@ public sealed partial class DesktopDashboard : Window
         if (index == 4) Setup.Visibility = Visibility.Visible;
         else if (_setup is not null) _setup.Visibility = Visibility.Collapsed;
 
+        if (index == 5) Apps.Visibility = Visibility.Visible;
+        else if (_apps is not null) _apps.Visibility = Visibility.Collapsed;
+
+        if (index == 6) Xpu.Visibility = Visibility.Visible;
+        else if (_xpu is not null) _xpu.Visibility = Visibility.Collapsed;
+
         // The category slide starts in this frame. ShowCategory is deferred for its firmware reads,
         // and starting the slide there instead left the content parked at the offset for ~60 ms -
         // a pop and then a slide, which reads as a bounce.
@@ -688,6 +700,8 @@ public sealed partial class DesktopDashboard : Window
         // Leaving LIGHT is just stopping a timer; everything that reads or builds waits until the
         // new page has painted, so a slow firmware or NVML read can never hold up the click.
         if (index != 2) _light?.OnHidden();
+        if (index != 5) _apps?.OnHidden();
+        if (index != 6) _xpu?.OnHidden();
 
         var target = index;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
@@ -698,6 +712,8 @@ public sealed partial class DesktopDashboard : Window
             if (target == 2) _light?.OnShown();
             if (target == 3) _scenes?.OnShown();
             if (target == 4) _setup?.ShowCategory();
+            if (target == 5) _apps?.OnShown();
+            if (target == 6) _xpu?.OnShown();
 
             if (target != 0) return;
 
@@ -713,16 +729,18 @@ public sealed partial class DesktopDashboard : Window
 
     private void ApplyNavColours()
     {
-        var icons = new[] { NavDashIcon, NavGpuIcon, NavKeyboardIcon, NavScenesIcon, NavSetIcon };
-        var labels = new[] { NavDashText, NavGpuText, NavKeyboardText, NavScenesText, NavSetText };
-        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn };
+        var icons = new[] { NavDashIcon, NavGpuIcon, NavXpuIcon, NavKeyboardIcon, NavScenesIcon, NavAppsIcon, NavSetIcon };
+        var labels = new[] { NavDashText, NavGpuText, NavXpuText, NavKeyboardText, NavScenesText, NavAppsText, NavSetText };
+        var buttons = new[] { NavDashBtn, NavGpuBtn, NavXpuBtn, NavKeyboardBtn, NavScenesBtn, NavAppsBtn, NavSetBtn };
+        // Rail order differs from the page index: XPU is page 6 (3rd rail item), APPS is page 5, SETUP is page 4.
+        var pageOrder = new[] { 0, 1, 6, 2, 3, 5, 4 };
 
         var activeBrush = (Brush)FindResource("AccentBrush");
         var inactiveBrush = (Brush)FindResource("TextMutedBrush");
 
         for (var i = 0; i < icons.Length; i++)
         {
-            var active = i == _page;
+            var active = pageOrder[i] == _page;
             var brush = active ? activeBrush : inactiveBrush;
 
             icons[i].Fill = brush;
@@ -743,10 +761,12 @@ public sealed partial class DesktopDashboard : Window
     /// </summary>
     private void MoveNavIndicator()
     {
-        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn };
-        if (_page < 0 || _page >= buttons.Length) return;
+        var buttons = new[] { NavDashBtn, NavGpuBtn, NavXpuBtn, NavKeyboardBtn, NavScenesBtn, NavAppsBtn, NavSetBtn };
+        var pageOrder = new[] { 0, 1, 6, 2, 3, 5, 4 };
+        var railIndex = Array.IndexOf(pageOrder, _page);
+        if (railIndex < 0) return;
 
-        var button = buttons[_page];
+        var button = buttons[railIndex];
         if (button.ActualHeight < 1)
         {
             NavIndicator.Visibility = Visibility.Collapsed;
@@ -1146,6 +1166,8 @@ public sealed partial class DesktopDashboard : Window
     private LightPage Lighting => _light ??= Add(new LightPage());
     private SetupPage Setup => _setup ??= Add(new SetupPage());
     private ScenesPage Scenes => _scenes ??= Add(new ScenesPage());
+    private AppsPage Apps => _apps ??= Add(new AppsPage());
+    private XpuPage Xpu => _xpu ??= Add(new XpuPage());
 
     private T Add<T>(T page) where T : UIElement
     {

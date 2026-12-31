@@ -907,6 +907,7 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
     }
 
     private int _deepTelemetryFailures;
+    private bool _nvmlEmptyWarned;
     private bool _isApplyingClocks;
     private bool _disposed;
 
@@ -1878,6 +1879,9 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                 _runOnStartup = isTaskEnabled;
                 OnPropertyChanged(nameof(RunOnStartup));
 
+                _adminOnce = ElevationManager.OnceEnabled;
+                OnPropertyChanged(nameof(AdminOnce));
+
                 // Never overwrite the user's saved offsets with 0 just because the GPU was asleep.
                 if (hasClocks)
                 {
@@ -2315,6 +2319,32 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(RunOnStartup));
             MessageBox.Show(
                 Loc.F("Could not {0} the startup task. See the Nitrous log for details.", value ? Loc.T("enable") : Loc.T("disable")),
+                "Nitrous", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private bool _adminOnce;
+    /// <summary>"Admin once": asks the UAC approval one time, then starts elevated through a task.</summary>
+    public bool AdminOnce
+    {
+        get => _adminOnce;
+        set
+        {
+            if (!SetProperty(ref _adminOnce, value)) return;
+
+            var exe = System.Windows.Forms.Application.ExecutablePath;
+            var ok = value ? ElevationManager.EnsureTask(exe) : ElevationManager.DeleteTask();
+            if (ok)
+            {
+                ElevationManager.OnceEnabled = value;
+                return;
+            }
+
+            // Revert without re-entering the setter.
+            _adminOnce = !value;
+            OnPropertyChanged(nameof(AdminOnce));
+            MessageBox.Show(
+                Loc.F("Could not {0} the admin task. See the Nitrous log for details.", value ? Loc.T("enable") : Loc.T("disable")),
                 "Nitrous", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
@@ -3561,20 +3591,16 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
                             }
                             else if (++_deepTelemetryFailures >= 3)
                             {
-                                // The device is powered but NVML still returns nothing (for
-                                // example a driver whose power sensors stopped working after a
-                                // resume). Stop polling and say so.
+                                // The device is powered but NVML returned nothing this time (for
+                                // example after a resume). Keep the setting on and keep polling:
+                                // turning telemetry off here left the GPU page empty until the
+                                // user re-enabled it by hand.
                                 _deepTelemetryFailures = 0;
-                                _ = RunOnUiAsync(() =>
+                                if (!_nvmlEmptyWarned)
                                 {
-                                    if (!DeepGpuTelemetry) return;
-
-                                    DeepGpuTelemetry = false;
-                                    GpuClockStatusText =
-                                        "The GPU is powered but NVML stopped returning data. Deep GPU Telemetry " +
-                                        "was turned off automatically.";
-                                    Logger.Info("GPU telemetry: dGPU is awake but NVML returned no data; telemetry turned off automatically.");
-                                });
+                                    _nvmlEmptyWarned = true;
+                                    Logger.Info("GPU telemetry: dGPU is awake but NVML returned no data; keeping telemetry on.");
+                                }
                             }
                         }
                         else

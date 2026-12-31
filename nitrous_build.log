@@ -1,0 +1,6 @@
+  Identification des projets à restaurer...
+  Tous les projets sont à jour pour la restauration.
+C:\Users\videl\Desktop\work\nitrous-src\app\Managers\DtsHost.cs(179,56): warning IL3000: 'System.Reflection.Assembly.Location.get' always returns an empty string for assemblies embedded in a single-file app. If the path to the app directory is needed, consider calling 'System.AppContext.BaseDirectory'. [C:\Users\videl\Desktop\work\nitrous-src\app\Nitrous_ijzv13zm_wpftmp.csproj]
+C:\Users\videl\Desktop\work\nitrous-src\app\Managers\DtsHost.cs(179,56): warning IL3000: 'System.Reflection.Assembly.Location.get' always returns an empty string for assemblies embedded in a single-file app. If the path to the app directory is needed, consider calling 'System.AppContext.BaseDirectory'. [C:\Users\videl\Desktop\work\nitrous-src\app\Nitrous.csproj]
+  Nitrous -> C:\Users\videl\Desktop\work\nitrous-src\bin\Release\net10.0-windows\win-x64\Nitrous.dll
+  Nitrous -> C:\Users\videl\Desktop\work\nitrous-src\dist\

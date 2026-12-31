@@ -6,6 +6,7 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Windows.Media;
 using Nitrous.Diagnostics;
+using Nitrous.Enums;
 using Nitrous.Helpers;
 using Nitrous.Localization;
 using Nitrous.Managers;
@@ -30,6 +31,13 @@ static class Program
         // hosts that ignore the manifest setting.
         try { Application.SetHighDpiMode(HighDpiMode.PerMonitorV2); }
         catch (InvalidOperationException) { }
+
+        // Started by the "admin once" task: take back the arguments of the first launch.
+        if (args.Any(arg => string.Equals(arg, ElevationManager.FromTaskArgument, StringComparison.OrdinalIgnoreCase)))
+        {
+            var pendingArgs = ElevationManager.ConsumePendingArgs();
+            if (pendingArgs.Length > 0) args = pendingArgs;
+        }
 
         var isUi = args.Any(arg => string.Equals(arg, "--ui", StringComparison.OrdinalIgnoreCase));
         var desktopUi = args.Any(arg => string.Equals(arg, "--desktop", StringComparison.OrdinalIgnoreCase));
@@ -89,6 +97,26 @@ static class Program
             return;
         }
 
+        if (args.Any(arg => string.Equals(arg, "--ec-dump", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--ec-read", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--actp-read", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--actp-set", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--ec-pl", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--ec-pl-set", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--ec-profile", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--npu-status", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--npu-pmode", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--npu-observer", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--power-mode", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--smu-set", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--gpu-power", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--gpu-power-clear", StringComparison.OrdinalIgnoreCase)) ||
+            args.Any(arg => string.Equals(arg, "--gpu-power-reapply", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = RunEcCommand(args);
+            return;
+        }
+
         if (args.Any(arg => string.Equals(arg, "--probe-gpu-clock", StringComparison.OrdinalIgnoreCase)))
         {
             var wakeForClock = args.Any(arg => string.Equals(arg, "--wake", StringComparison.OrdinalIgnoreCase));
@@ -131,10 +159,19 @@ static class Program
 
         if (!IsAdministrator())
         {
+            // "Admin once": when the option is checked and the task exists, start elevated through
+            // the scheduled task (no UAC prompt). Otherwise ask for the UAC approval now.
+            if (ElevationManager.OnceEnabled && ElevationManager.TaskExists() && ElevationManager.StartThroughTask(args))
+            {
+                Logger.Info("Elevation: starting through the admin task.");
+                return;
+            }
+            if (ElevationManager.RelaunchElevated(args))
+            {
+                Logger.Info("Elevation: relaunched as administrator.");
+                return;
+            }
             Logger.Warn("Elevation: administrator=false; exiting.");
-            MessageBox.Show(
-                Loc.T("Nitrous needs administrator privileges to access the Acer EC (fans, power modes, battery limit) and Windows power plans.\n\nPlease run Nitrous as administrator."),
-                "Nitrous", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
 
@@ -170,6 +207,9 @@ static class Program
                 "Nitrous", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+
+        // The GPU PCF override resets on reboot: re-apply the saved cap in the background.
+        _ = Task.Run(() => GpuPowerLimit.ReapplySaved(out _));
 
         Application.Run(new TrayApplication());
         GC.KeepAlive(mutex);
@@ -229,6 +269,329 @@ static class Program
             return true;
         }
     }
+
+    /// <summary>
+    /// Headless EC commands through PawnIO's LpcACPIEC module, from the AN16S-61 reverse notes:
+    /// <c>--ec-dump</c> (profile, PL1/PL2, temperatures, fans, ACTP), <c>--ec-read &lt;offset&gt;</c>,
+    /// <c>--actp-read</c>, and <c>--actp-set &lt;0x07|0x08&gt; --yes</c>.
+    /// </summary>
+    private static int RunEcCommand(string[] args)
+    {
+        var stdout = GetStdHandle(StdOutputHandle);
+        var hasStdout = stdout != IntPtr.Zero && stdout != new IntPtr(-1);
+        var attached = !hasStdout && AttachConsole(AttachParentProcess);
+        if (attached)
+            Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
+
+        try
+        {
+            if (attached) Console.WriteLine();
+
+            if (args.Any(a => string.Equals(a, "--npu-observer", StringComparison.OrdinalIgnoreCase)))
+            {
+                Console.WriteLine(NpuObserver.ReadSummary() ??
+                    "xpu-observer source folder not found (E:/Documents/xpu-observer/src).");
+                return 0;
+            }
+
+            if (args.Any(a => string.Equals(a, "--power-mode", StringComparison.OrdinalIgnoreCase)))
+            {
+                var index = Array.FindIndex(args, a => string.Equals(a, "--power-mode", StringComparison.OrdinalIgnoreCase));
+                var key = index + 1 < args.Length ? args[index + 1].ToLowerInvariant() : "";
+                if (key.Length == 0)
+                {
+                    Console.WriteLine($"EC power mode: {AcerWmiManager.GetEcPowerMode()?.ToString() ?? "unavailable"}");
+                    return 0;
+                }
+                PowerProfile? mode = key switch
+                {
+                    "eco" => PowerProfile.Eco,
+                    "quiet" => PowerProfile.Quiet,
+                    "balanced" => PowerProfile.Balanced,
+                    "performance" => PowerProfile.Performance,
+                    "turbo" => PowerProfile.Turbo,
+                    _ => null
+                };
+                if (mode is null)
+                {
+                    Console.WriteLine("Usage: Nitrous.exe --power-mode eco|quiet|balanced|performance|turbo");
+                    return 3;
+                }
+                var switched = AcerWmiManager.SetPowerModeAsync(mode.Value).GetAwaiter().GetResult();
+                var actual = AcerWmiManager.GetEcPowerMode();
+                Console.WriteLine($"Power mode {mode.Value}: {(switched ? "OK" : "FAILED")} (EC reads {actual?.ToString() ?? "?"})");
+                return switched ? 0 : 5;
+            }
+
+            if (args.Any(a => string.Equals(a, "--smu-set", StringComparison.OrdinalIgnoreCase)))
+            {
+                var index = Array.FindIndex(args, a => string.Equals(a, "--smu-set", StringComparison.OrdinalIgnoreCase));
+                if (index + 1 >= args.Length || !int.TryParse(args[index + 1], out var fastWatts) || fastWatts < 10 || fastWatts > 200)
+                {
+                    Console.WriteLine("Usage: Nitrous.exe --smu-set <fast> [slow] [stapm]  (watts 10-200; defaults: slow = stapm = fast)");
+                    return 3;
+                }
+                var slowWatts = fastWatts;
+                var stapmWatts = fastWatts;
+                if (index + 2 < args.Length && int.TryParse(args[index + 2], out var parsedSlow) && parsedSlow is >= 10 and <= 200)
+                    slowWatts = parsedSlow;
+                if (index + 3 < args.Length && int.TryParse(args[index + 3], out var parsedStapm) && parsedStapm is >= 10 and <= 200)
+                    stapmWatts = parsedStapm;
+                if (!AmdSmuPowerLimit.TryReadTable(out var before, out var readReason))
+                {
+                    Console.WriteLine("SMU read failed: " + readReason);
+                    return 4;
+                }
+                Console.WriteLine($"Before: PPT fast {before.FastWatts} W, slow {before.SlowWatts} W, STAPM {before.StapmWatts} W, " +
+                                  $"EDC {(before.EdcAmps is { } e0 ? $"{e0} A" : "?")}, TDC {(before.TdcAmps is { } t0 ? $"{t0} A" : "?")}");
+                var wrote = AmdSmuPowerLimit.TryWriteLimits(fastWatts, slowWatts, stapmWatts, before.EdcAmps, before.TdcAmps, out var after, out var message);
+                Console.WriteLine(message);
+                if (after.FastWatts > 0)
+                    Console.WriteLine($"After:  PPT fast {after.FastWatts} W, slow {after.SlowWatts} W, STAPM {after.StapmWatts} W");
+                return wrote ? 0 : 5;
+            }
+
+            if (args.Any(a => string.Equals(a, "--gpu-power-reapply", StringComparison.OrdinalIgnoreCase)))
+            {
+                var reapplied = GpuPowerLimit.ReapplySaved(out var reapplyText);
+                Console.WriteLine(reapplyText);
+                return reapplied ? 0 : 5;
+            }
+
+            if (args.Any(a => string.Equals(a, "--gpu-power", StringComparison.OrdinalIgnoreCase)) ||
+                args.Any(a => string.Equals(a, "--gpu-power-clear", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (args.Any(a => string.Equals(a, "--gpu-power-clear", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (!args.Any(a => string.Equals(a, "--yes", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        Console.WriteLine("Dry run: add --yes to clear the GPU power override (PCF Bank 5).");
+                        return 3;
+                    }
+                    var cleared = GpuPowerLimit.Clear(out var clearOut);
+                    Console.WriteLine(clearOut);
+                    return cleared ? 0 : 5;
+                }
+
+                var index = Array.FindIndex(args, a => string.Equals(a, "--gpu-power", StringComparison.OrdinalIgnoreCase));
+                if (index + 1 >= args.Length)
+                {
+                    var readOut = GpuPowerLimit.Run("read", out var readText);
+                    Console.WriteLine(readText);
+                    return readOut ? 0 : 5;
+                }
+                if (!int.TryParse(args[index + 1], out var gpuWatts) || gpuWatts < GpuPowerLimit.MinWatts || gpuWatts > GpuPowerLimit.MaxWatts)
+                {
+                    Console.WriteLine($"Usage: Nitrous.exe --gpu-power                  (read)\r\n" +
+                                      $"       Nitrous.exe --gpu-power <watts {GpuPowerLimit.MinWatts}-{GpuPowerLimit.MaxWatts}> --yes  (set runtime PCF Bank 5 override)\r\n" +
+                                      $"       Nitrous.exe --gpu-power-clear --yes");
+                    return 3;
+                }
+                if (!args.Any(a => string.Equals(a, "--yes", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.WriteLine("Dry run: add --yes to write the GPU power limit (PCF Bank 5).");
+                    return 3;
+                }
+                var setOut = GpuPowerLimit.Set(gpuWatts, out var setText);
+                Console.WriteLine(setText);
+                if (setOut) Console.WriteLine($"Saved: {gpuWatts} W will be re-applied at Nitrous startup.");
+                return setOut ? 0 : 5;
+            }
+
+            if (args.Any(a => string.Equals(a, "--npu-status", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (!NpuControl.Available)
+                {
+                    Console.WriteLine("xrt-smi not found.");
+                    return 2;
+                }
+                Console.WriteLine($"NPU power mode: {NpuControl.ReadMode() ?? "unavailable"}");
+                return 0;
+            }
+
+            if (args.Any(a => string.Equals(a, "--npu-pmode", StringComparison.OrdinalIgnoreCase)))
+            {
+                var index = Array.FindIndex(args, a => string.Equals(a, "--npu-pmode", StringComparison.OrdinalIgnoreCase));
+                var mode = index + 1 < args.Length ? args[index + 1] : "";
+                var ok = NpuControl.SetMode(mode, out var message);
+                Console.WriteLine(message);
+                return ok ? 0 : 3;
+            }
+
+            Console.WriteLine($"PawnIO detected: {PawnIo.IsInstalled}");
+
+            if (!PawnIo.IsInstalled)
+            {
+                Console.WriteLine("PawnIO is not installed; install it from https://pawnio.eu and retry.");
+                return 2;
+            }
+
+            if (args.Any(a => string.Equals(a, "--actp-set", StringComparison.OrdinalIgnoreCase)))
+            {
+                var index = Array.FindIndex(args, a => string.Equals(a, "--actp-set", StringComparison.OrdinalIgnoreCase));
+                var targetText = index + 1 < args.Length ? args[index + 1] : "";
+                if (!TryParseByte(targetText, out var target))
+                {
+                    Console.WriteLine("Usage: Nitrous.exe --actp-set 0x07 --yes   (0x02 = 135 W stock, 0x07 = 180 W, 0x08 = 230 W; never 0x06)");
+                    return 3;
+                }
+                if (target is not (AcerEcRam.Actp135W or AcerEcRam.Actp180W or AcerEcRam.Actp230W))
+                {
+                    Console.WriteLine("Refused: only 0x02 (135 W), 0x07 (180 W) or 0x08 (230 W) may be written; 0x06 must never be used.");
+                    return 3;
+                }
+                if (!args.Any(a => string.Equals(a, "--yes", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.WriteLine("Dry run: add --yes to actually write EC RAM 0x6D.");
+                    return 3;
+                }
+
+                var before = AcerEcRam.Read(AcerEcRam.ActpRegister);
+                Console.WriteLine($"Before: EC RAM 0x6D (ACTP) = 0x{before:X2} ({AcerEcRam.ActpName(before)})");
+                if (before is null)
+                {
+                    Console.WriteLine("Read failed; nothing written.");
+                    return 4;
+                }
+                if (before is not (AcerEcRam.Actp135W or AcerEcRam.Actp180W or AcerEcRam.Actp230W))
+                {
+                    Console.WriteLine("Refused: expected 0x02 (135 W), 0x07 (180 W) or 0x08 (230 W); nothing written.");
+                    return 4;
+                }
+                // Like ACTPFix: a non-stock target is only written from stock 0x02 (or when already there).
+                // Returning to stock 0x02 is always allowed from a known state.
+                if (target != AcerEcRam.Actp135W && before != AcerEcRam.Actp135W && before != target)
+                {
+                    Console.WriteLine("Refused: first set stock 0x02 (135 W), or use the current value; nothing written.");
+                    return 4;
+                }
+                if (before == target)
+                {
+                    Console.WriteLine("ACTP already at target; no change.");
+                    return 0;
+                }
+
+                var ok = AcerEcRam.SetActp(target, out var after, out var attempts);
+                Console.WriteLine($"After:  EC RAM 0x6D (ACTP) = 0x{after:X2} ({AcerEcRam.ActpName(after)}) after {attempts} attempt(s)");
+                return ok ? 0 : 5;
+            }
+
+            if (args.Any(a => string.Equals(a, "--actp-read", StringComparison.OrdinalIgnoreCase)))
+            {
+                var actpRead = AcerEcRam.Actp();
+                Console.WriteLine($"EC RAM 0x6D (ACTP) = 0x{actpRead:X2} ({AcerEcRam.ActpName(actpRead)})");
+                return actpRead is null ? 4 : 0;
+            }
+
+            if (args.Any(a => string.Equals(a, "--ec-pl", StringComparison.OrdinalIgnoreCase)))
+            {
+                var profileByte = AcerEcRam.Profile();
+                Console.WriteLine($"PL1 0x14-0x15 : raw {AcerEcRam.Pl1Raw() ?? "?"} -> {FormatPl(AcerEcRam.Pl1Watts())}");
+                Console.WriteLine($"PL2 0x16-0x17 : raw {AcerEcRam.Pl2Raw() ?? "?"} -> {FormatPl(AcerEcRam.Pl2Watts())}");
+                Console.WriteLine($"Profile 0x86  : 0x{profileByte:X2} ({AcerEcRam.ProfileName(profileByte)})");
+                return 0;
+            }
+
+            if (args.Any(a => string.Equals(a, "--ec-pl-set", StringComparison.OrdinalIgnoreCase)))
+            {
+                var index = Array.FindIndex(args, a => string.Equals(a, "--ec-pl-set", StringComparison.OrdinalIgnoreCase));
+                var key = index + 1 < args.Length ? args[index + 1] : "";
+                var preset = AcerEcRam.PowerPresets.FirstOrDefault(p =>
+                    p.Name.StartsWith(key, StringComparison.OrdinalIgnoreCase));
+                if (preset.Name is null)
+                {
+                    Console.WriteLine("Usage: Nitrous.exe --ec-pl-set stock|boost|perf|max");
+                    return 3;
+                }
+                var ok = AcerEcRam.SetPowerLimits(preset.Pl1H, preset.Pl1L, preset.Pl2H, preset.Pl2L, out var message);
+                Console.WriteLine(message);
+                return ok ? 0 : 5;
+            }
+
+            if (args.Any(a => string.Equals(a, "--ec-profile", StringComparison.OrdinalIgnoreCase)))
+            {
+                var index = Array.FindIndex(args, a => string.Equals(a, "--ec-profile", StringComparison.OrdinalIgnoreCase));
+                var key = (index + 1 < args.Length ? args[index + 1] : "").ToLowerInvariant();
+                byte? value = key switch
+                {
+                    "eco" => 0x0A,
+                    "balanced" => 0x0B,
+                    "performance" => 0x0E,
+                    "turbo" => 0x05,
+                    _ => null
+                };
+                if (value is null)
+                {
+                    Console.WriteLine("Usage: Nitrous.exe --ec-profile eco|balanced|performance|turbo");
+                    return 3;
+                }
+                var ok = AcerEcRam.SetProfile(value.Value, out var message);
+                Console.WriteLine(message);
+                return ok ? 0 : 5;
+            }
+
+            if (args.Any(a => string.Equals(a, "--ec-read", StringComparison.OrdinalIgnoreCase)))
+            {
+                var index = Array.FindIndex(args, a => string.Equals(a, "--ec-read", StringComparison.OrdinalIgnoreCase));
+                if (index + 1 >= args.Length || !TryParseByte(args[index + 1], out var address))
+                {
+                    Console.WriteLine("Usage: Nitrous.exe --ec-read 0x6D");
+                    return 3;
+                }
+                var value = AcerEcRam.Read(address);
+                Console.WriteLine($"EC RAM 0x{address:X2} = 0x{value:X2} ({(value is null ? "no answer" : value.Value.ToString())})");
+                return value is null ? 4 : 0;
+            }
+
+            // --ec-dump
+            var profile = AcerEcRam.Profile();
+            var actp = AcerEcRam.Actp();
+            Console.WriteLine($"Profile 0x86          : 0x{profile:X2} ({AcerEcRam.ProfileName(profile)})");
+            Console.WriteLine($"PL1 0x14-0x15         : raw {AcerEcRam.Pl1Raw() ?? "?"} -> {FormatPl(AcerEcRam.Pl1Watts())}");
+            Console.WriteLine($"PL2 0x16-0x17         : raw {AcerEcRam.Pl2Raw() ?? "?"} -> {FormatPl(AcerEcRam.Pl2Watts())}");
+            Console.WriteLine($"CPU temp 0x58         : {Format(AcerEcRam.CpuTemp(), "C")}");
+            Console.WriteLine($"GPU temp 0x59         : {Format(AcerEcRam.GpuTemp(), "C")}");
+            Console.WriteLine($"Ambient 0x52          : {Format(AcerEcRam.AmbientTemp(), "C")}");
+            Console.WriteLine($"CPU fan 0xC0-0xC1     : {Format(AcerEcRam.CpuFanRpm(), "RPM")}");
+            Console.WriteLine($"GPU fan 0xC2-0xC3     : {Format(AcerEcRam.GpuFanRpm(), "RPM")}");
+            Console.WriteLine($"ACTP 0x6D             : 0x{actp:X2} ({AcerEcRam.ActpName(actp)})");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"EC access failed: {ex.Message}");
+            Logger.Error("EC command failed.", ex);
+            return 1;
+        }
+        finally
+        {
+            if (attached) FreeConsole();
+        }
+    }
+
+    private static bool TryParseByte(string text, out byte value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        text = text.Trim();
+        try
+        {
+            value = text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                ? Convert.ToByte(text[2..], 16)
+                : byte.Parse(text);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static string Format(IFormattable? value, string unit) =>
+        value is null ? "?" : $"{value} {unit}";
+
+    private static string FormatPl(double? watts) =>
+        watts is null ? "?" : AcerEcRam.IsPlausiblePl(watts) ? $"{watts:0.0} W" : $"{watts:0.0} W (non plausible)";
 
     /// <summary>
     /// Parses the offscreen capture switches: <c>--screenshot &lt;page&gt; [--out &lt;path&gt;]

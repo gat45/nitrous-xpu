@@ -406,6 +406,166 @@ public sealed partial class SiliconPage : UserControl
     private async void CpuPowerCapReset_Click(object sender, RoutedEventArgs e) =>
         await _cpuLimits.ResetAsync();
 
+    // ---- EC RAM / ACTP / NPU (AN16S-61 reverse notes; PawnIO LpcACPIEC + xrt-smi + XPU Observer) ----
+
+    private async void EcRead_Click(object sender, RoutedEventArgs e) => await RunEcUiAsync(() =>
+    {
+        var profile = AcerEcRam.Profile();
+        var actp = AcerEcRam.Actp();
+        var pl1 = AcerEcRam.Pl1Watts();
+        var pl2 = AcerEcRam.Pl2Watts();
+        var fan0 = AcerEcRam.CpuFanRpm();
+        var fan1 = AcerEcRam.GpuFanRpm();
+        var cpuT = AcerEcRam.CpuTemp();
+        var gpuT = AcerEcRam.GpuTemp();
+        var ambT = AcerEcRam.AmbientTemp();
+        var pl1Flag = AcerEcRam.IsPlausiblePl(pl1) ? "" : " (non plausible)";
+        var pl2Flag = AcerEcRam.IsPlausiblePl(pl2) ? "" : " (non plausible)";
+        return $"Profile 0x86: 0x{profile:X2} ({AcerEcRam.ProfileName(profile)}) | " +
+               $"PL1 raw {AcerEcRam.Pl1Raw() ?? "?"} ({pl1:0.0} W{pl1Flag}) | PL2 raw {AcerEcRam.Pl2Raw() ?? "?"} ({pl2:0.0} W{pl2Flag}) | " +
+               $"ACTP 0x6D: 0x{actp:X2} ({AcerEcRam.ActpName(actp)}) | fans {fan0}/{fan1} RPM | " +
+               $"CPU {cpuT} C / GPU {gpuT} C / amb {ambT} C";
+    });
+
+    private async void Actp180_Click(object sender, RoutedEventArgs e) => await RunActpUiAsync(AcerEcRam.Actp180W);
+
+    private async void ActpStock_Click(object sender, RoutedEventArgs e) => await RunActpUiAsync(AcerEcRam.Actp135W);
+
+    private async Task RunActpUiAsync(byte target)
+    {
+        await RunEcUiAsync(() =>
+        {
+            var before = AcerEcRam.Actp();
+            if (before is null) return "ACTP read failed; nothing written.";
+            if (before is not (AcerEcRam.Actp135W or AcerEcRam.Actp180W or AcerEcRam.Actp230W))
+                return $"Refused: ACTP is 0x{before:X2} ({AcerEcRam.ActpName(before)}), expected 0x02, 0x07 or 0x08.";
+            if (target != AcerEcRam.Actp135W && before != AcerEcRam.Actp135W && before != target)
+                return $"Refused: ACTP is 0x{before:X2} ({AcerEcRam.ActpName(before)}); set stock 0x02 (135 W) first.";
+            var attempts = 0;
+            AcerEcRam.SetActp(target, out var after, out attempts);
+            return $"ACTP 0x6D: 0x{before:X2} -> 0x{after:X2} ({AcerEcRam.ActpName(after)}), {attempts} try(ies)";
+        });
+    }
+
+    private async void PlPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.Tag is not string key) return;
+        await RunEcUiAsync(() =>
+        {
+            var preset = AcerEcRam.PowerPresets.FirstOrDefault(p =>
+                p.Name.StartsWith(key, StringComparison.OrdinalIgnoreCase));
+            if (preset.Name is null) return $"Unknown PL preset '{key}'.";
+            return AcerEcRam.SetPowerLimits(preset.Pl1H, preset.Pl1L, preset.Pl2H, preset.Pl2L, out var message)
+                ? message
+                : "Verify failed: " + message;
+        });
+    }
+
+    private async void EcProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.Tag is not string key) return;
+        byte? value = key.ToLowerInvariant() switch
+        {
+            "eco" => 0x0A,
+            "balanced" => 0x0B,
+            "performance" => 0x0E,
+            "turbo" => 0x05,
+            _ => null
+        };
+        if (value is null) return;
+        await RunEcUiAsync(() => AcerEcRam.SetProfile(value.Value, out var message)
+            ? message
+            : "Verify failed: " + message);
+    }
+
+    private async void GpuPowerRead_Click(object sender, RoutedEventArgs e) => await RunGpuPowerUiAsync(() =>
+    {
+        GpuPowerLimit.Read(out var text);
+        return text;
+    });
+
+    private async void GpuPower115_Click(object sender, RoutedEventArgs e) => await SetGpuPowerAsync(GpuPowerLimit.StockWatts);
+
+    private async void GpuPower130_Click(object sender, RoutedEventArgs e) => await SetGpuPowerAsync(GpuPowerLimit.ExtendedWatts);
+
+    private async Task SetGpuPowerAsync(int watts) => await RunGpuPowerUiAsync(() =>
+    {
+        var ok = GpuPowerLimit.Set(watts, out var text);
+        return ok ? text + "\nSaved: re-applied at Nitrous startup." : text;
+    });
+
+    private async void GpuPowerDefault_Click(object sender, RoutedEventArgs e) => await RunGpuPowerUiAsync(() =>
+    {
+        GpuPowerLimit.Clear(out var text);
+        return text;
+    });
+
+    private async Task RunGpuPowerUiAsync(Func<string> work)
+    {
+        GpuPowerStatusText.Text = "GPU power: running...";
+        try
+        {
+            GpuPowerStatusText.Text = await Task.Run(work);
+        }
+        catch (Exception ex)
+        {
+            GpuPowerStatusText.Text = "GPU power error: " + ex.Message;
+        }
+    }
+
+    private async void NpuRead_Click(object sender, RoutedEventArgs e) => await RunNpuUiAsync(null);
+
+    private async void NpuMode_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.Tag is string mode) await RunNpuUiAsync(mode);
+    }
+
+    private async void NpuObserver_Click(object sender, RoutedEventArgs e)
+    {
+        NpuStatusText.Text = "XPU Observer: reading...";
+        try
+        {
+            NpuStatusText.Text = await Task.Run(() => NpuObserver.ReadSummary() ??
+                "xpu-observer not found (E:/Documents/xpu-observer/src).");
+        }
+        catch (Exception ex)
+        {
+            NpuStatusText.Text = "XPU Observer error: " + ex.Message;
+        }
+    }
+
+    private async Task RunNpuUiAsync(string? mode)
+    {
+        try
+        {
+            var text = await Task.Run(() =>
+            {
+                if (mode is not null && !NpuControl.SetMode(mode, out var message)) return message;
+                return "NPU power mode: " + (NpuControl.ReadMode() ?? "unavailable");
+            });
+            NpuStatusText.Text = text;
+            Logger.Info("NPU: " + text);
+        }
+        catch (Exception ex)
+        {
+            NpuStatusText.Text = "NPU error: " + ex.Message;
+        }
+    }
+
+    private async Task RunEcUiAsync(Func<string> work)
+    {
+        try
+        {
+            EcStatusText.Text = await Task.Run(work);
+            Logger.Info("EC RAM: " + EcStatusText.Text);
+        }
+        catch (Exception ex)
+        {
+            EcStatusText.Text = "EC error: " + ex.Message;
+            Logger.Warn("EC RAM: " + ex.Message);
+        }
+    }
+
     /// <summary>
     /// Reads the GPU's thermal and clock ranges so the tuning sliders describe a real interval.
     /// This is the same read the compact GPU page does on entry; it runs off the UI thread because
