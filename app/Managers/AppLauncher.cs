@@ -51,7 +51,7 @@ public static class AppLauncher
         var artModel = File.Exists(qwen4) ? qwen4 : Path.Combine(models, "Qwen3.5-4B-Q4_K_M.gguf");
         var artModelId = Path.GetFileName(artModel);
         var artDisplay = File.Exists(qwen4) ? "Qwen4 35B (ArtLite NPU)" : "Qwen3.5 4B (ArtLite NPU)";
-        var artContext = File.Exists(qwen4) ? 16384 : 4096;
+        var artContext = File.Exists(qwen4) ? 32768 : 4096;
         // Qwen4: the auto expert pool grows with free RAM and can overflow the NPU heap; 128 experts fit.
         var artArgs = $"-m \"{artModel}\" -c {artContext} --port 8081 --no-ui" + (File.Exists(qwen4) ? " --moe-slots 128" : "");
 
@@ -160,7 +160,7 @@ public static class AppLauncher
             new AgentBackend(
                 "polystrata", "PolyStrata", 8080, Path.Combine(poly, "workspace"),
                 "qwen4-35b-a3b-obliterated-ud-iq4_xs-q8ple", "Qwen4 35B (PolyStrata)", 262144, 65536,
-                $"start \"\" /min /D \"{poly}\" \"{Path.Combine(poly, "START-HERE.bat")}\"", "/v1/models"),
+                $"start \"\" /min /D \"{Path.Combine(poly, "terminal")}\" \"{Path.Combine(poly, "terminal", "run-qwen4-qwen4-35b-a3b-obliterated-ud-iq4_xs-q8ple.bat")}\"", "/v1/models"),
             new AgentBackend(
                 "artlite", "ArtLite", 8081, art,
                 artModelId, artDisplay, artContext, File.Exists(artModel) && artModelId != "Qwen3.5-4B-Q4_K_M.gguf" ? 8192 : 4096,
