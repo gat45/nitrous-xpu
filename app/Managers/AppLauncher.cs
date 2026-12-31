@@ -52,6 +52,8 @@ public static class AppLauncher
         var artModelId = Path.GetFileName(artModel);
         var artDisplay = File.Exists(qwen4) ? "Qwen4 35B (ArtLite NPU)" : "Qwen3.5 4B (ArtLite NPU)";
         var artContext = File.Exists(qwen4) ? 16384 : 4096;
+        // Qwen4: the auto expert pool grows with free RAM and can overflow the NPU heap; 128 experts fit.
+        var artArgs = $"-m \"{artModel}\" -c {artContext} --port 8081 --no-ui" + (File.Exists(qwen4) ? " --moe-slots 128" : "");
 
         var list = new List<AppEntry>
         {
@@ -98,7 +100,7 @@ public static class AppLauncher
                     ? $"Serveur ArtLite/Qwen4-35B sur le NPU (PolyStrata-gguf\\{artModelId})."
                     : "Serveur ArtLite/Qwen3.5-4B sur le NPU (models\\Qwen3.5-4B-Q4_K_M.gguf).",
                 Exe = Path.Combine(art, ".venv", "Scripts", "artlite-server.exe"),
-                Arguments = $"-m \"{artModel}\" -c {artContext} --port 8081 --no-ui",
+                Arguments = artArgs,
                 WorkingDir = art,
                 Folder = art,
                 Port = 8081,
@@ -136,7 +138,7 @@ public static class AppLauncher
             }
         };
         list.AddRange(FlmEntries(flmDir));
-        list.AddRange(AgentEntries(poly, art, flmDir, artModel, artModelId, artDisplay, artContext));
+        list.AddRange(AgentEntries(poly, art, flmDir, artModel, artModelId, artDisplay, artContext, artArgs));
         return list;
     }
 
@@ -147,7 +149,7 @@ public static class AppLauncher
     /// PI_CODING_AGENT_DIR, so each row has its own small config and never changes the global one.
     /// </summary>
     private static IEnumerable<AppEntry> AgentEntries(string poly, string art, string flmDir,
-        string artModel, string artModelId, string artDisplay, int artContext)
+        string artModel, string artModelId, string artDisplay, int artContext, string artArgs)
     {
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var dir = Path.Combine(local, "Nitrous", "agents");
@@ -158,15 +160,15 @@ public static class AppLauncher
             new AgentBackend(
                 "polystrata", "PolyStrata", 8080, Path.Combine(poly, "workspace"),
                 "qwen4-35b-a3b-obliterated-ud-iq4_xs-q8ple", "Qwen4 35B (PolyStrata)", 262144, 65536,
-                $"start \"\" /min /D \"{poly}\" \"{Path.Combine(poly, "START-HERE.bat")}\""),
+                $"start \"\" /min /D \"{poly}\" \"{Path.Combine(poly, "START-HERE.bat")}\"", "/v1/models"),
             new AgentBackend(
                 "artlite", "ArtLite", 8081, art,
                 artModelId, artDisplay, artContext, File.Exists(artModel) && artModelId != "Qwen3.5-4B-Q4_K_M.gguf" ? 8192 : 4096,
-                $"set \"XILINX_XRT=\" & start \"\" /min /D \"{art}\" \"{Path.Combine(art, ".venv", "Scripts", "artlite-server.exe")}\" -m \"{artModel}\" -c {artContext} --port 8081 --no-ui"),
+                $"set \"XILINX_XRT=\" & start \"\" /min /D \"{art}\" \"{Path.Combine(art, ".venv", "Scripts", "artlite-server.exe")}\" {artArgs}", "/health"),
             new AgentBackend(
                 "flm", "FLM", 52625, flmDir,
                 "qwen4-lowmem:35b-a3b", "Qwen4 35B (FLM NPU)", 131072, 8192,
-                $"start \"\" /min /D \"{flmDir}\" \"{Path.Combine(flmDir, "flm.exe")}\" serve qwen4-lowmem:35b-a3b --pmode performance --host 127.0.0.1 --port 52625 --q-len 10 --socket 10 --cors 1 --preemption 0 --ctx-len 131072")
+                $"start \"\" /min /D \"{flmDir}\" \"{Path.Combine(flmDir, "flm.exe")}\" serve qwen4-lowmem:35b-a3b --pmode performance --host 127.0.0.1 --port 52625 --q-len 10 --socket 10 --cors 1 --preemption 0 --ctx-len 131072", "/v1/models")
         };
 
         var entries = new List<AppEntry>();
@@ -263,14 +265,15 @@ public static class AppLauncher
 
     private sealed record AgentBackend(
         string Id, string Label, int Port, string WorkDir,
-        string ModelId, string Display, int Context, int MaxOut, string StartCommand);
+        string ModelId, string Display, int Context, int MaxOut, string StartCommand, string HealthPath);
 
     private static AppEntry AgentEntry(
         string dir, AgentBackend backend, string agent, string name, string description,
         string envLine, string exeName, string startDir)
     {
         var script = Path.Combine(dir, $"{agent}-{backend.Id}.cmd");
-        var health = $"curl -s -m 2 http://127.0.0.1:{backend.Port}/v1/models >nul 2>nul";
+        // -f makes HTTP 503 (model still loading) a failure, so the loop waits for the real ready state.
+        var health = $"curl -sf -m 2 http://127.0.0.1:{backend.Port}{backend.HealthPath} >nul 2>nul";
         WriteIfChanged(script,
             "@echo off\r\n" +
             "setlocal\r\n" +
