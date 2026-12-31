@@ -27,6 +27,7 @@ public sealed partial class XpuPage : UserControl
     private DispatcherTimer? _timer;
     private bool _busy;
     private bool _visible;
+    private readonly List<string> _history = new();
 
     public XpuPage()
     {
@@ -86,6 +87,14 @@ public sealed partial class XpuPage : UserControl
             CardsHost.Children.Add(BuildCard(snapshot.Cpu, "WarnBrush"));
             CardsHost.Children.Add(BuildCard(snapshot.Processes, "TextMutedBrush"));
             CardsHost.Children.Add(BuildCard(snapshot.Reference, "TextDimBrush", "BENCHMARKS, NOT LIVE"));
+
+            var npuLoad = Find(snapshot.Npu, "Load")?.Value ?? "n/d";
+            var dgpuLoad = Find(snapshot.Dgpu, "Load")?.Value ?? "n/d";
+            var cpuLoad = Find(snapshot.Cpu, "Load")?.Value ?? "n/d";
+            var ram = Find(snapshot.Cpu, "RAM use")?.Value ?? "n/d";
+            _history.Insert(0, $"{DateTime.Now:HH:mm:ss}  NPU {npuLoad}%  RTX {dgpuLoad}%  CPU {cpuLoad}%  RAM {ram}%");
+            if (_history.Count > 5) _history.RemoveAt(_history.Count - 1);
+            CardsHost.Children.Add(BuildHistoryCard());
 
             UpdatedText.Text = Loc.F("Last read: {0}", DateTime.Now.ToString("HH:mm:ss"));
             StatusText.Text = Loc.T("Live read from xpu-observer. Refresh every 5 s.");
@@ -245,6 +254,16 @@ public sealed partial class XpuPage : UserControl
 
         card.Child = body;
         return card;
+    }
+
+    private FrameworkElement BuildHistoryCard()
+    {
+        var lines = new List<FrameworkElement>();
+        foreach (var entry in _history)
+            lines.Add(BuildDetailLine(entry));
+        if (lines.Count == 0)
+            lines.Add(BuildDetailLine("No reads yet."));
+        return BuildCardShell("Recent reads", "Last 5 refreshes", "TextDimBrush", null, null, lines);
     }
 
     private FrameworkElement BuildDetailLine(string detail)
