@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Nitrous.Localization;
@@ -35,6 +36,7 @@ public sealed partial class XpuPage : UserControl
         SubtitleText.Text = Loc.T("NPU, 880M, GPU and CPU in one place.");
         RefreshButton.Content = Loc.T("Refresh");
         StatusText.Text = Loc.T("Live read from xpu-observer. Refresh every 5 s.");
+        LegendText.Text = Loc.T("n/d = value not exposed by the driver or sensor. Hover a tile for a short explanation.");
     }
 
     internal void OnShown()
@@ -77,12 +79,13 @@ public sealed partial class XpuPage : UserControl
             }
 
             CardsHost.Children.Clear();
-            CardsHost.Children.Add(BuildCard(snapshot.Npu));
-            CardsHost.Children.Add(BuildCard(snapshot.Dgpu));
-            CardsHost.Children.Add(BuildCard(snapshot.Igpu));
-            CardsHost.Children.Add(BuildCard(snapshot.Cpu));
-            CardsHost.Children.Add(BuildCard(snapshot.Processes));
-            CardsHost.Children.Add(BuildCard(snapshot.Reference));
+            CardsHost.Children.Add(BuildSummary(snapshot));
+            CardsHost.Children.Add(BuildCard(snapshot.Npu, "AccentBrush"));
+            CardsHost.Children.Add(BuildCard(snapshot.Dgpu, "SuccessBrush"));
+            CardsHost.Children.Add(BuildCard(snapshot.Igpu, "CyanBrush"));
+            CardsHost.Children.Add(BuildCard(snapshot.Cpu, "WarnBrush"));
+            CardsHost.Children.Add(BuildCard(snapshot.Processes, "TextMutedBrush"));
+            CardsHost.Children.Add(BuildCard(snapshot.Reference, "TextDimBrush", "BENCHMARKS, NOT LIVE"));
 
             UpdatedText.Text = Loc.F("Last read: {0}", DateTime.Now.ToString("HH:mm:ss"));
             StatusText.Text = Loc.T("Live read from xpu-observer. Refresh every 5 s.");
@@ -97,60 +100,39 @@ public sealed partial class XpuPage : UserControl
         }
     }
 
-    private FrameworkElement BuildCard(XpuDevice device)
+    /// <summary>Short strip at the top: the four overall figures a user checks first.</summary>
+    private FrameworkElement BuildSummary(XpuSnapshot snapshot)
     {
-        var card = new ChamferedBorder
-        {
-            Style = (Style)FindResource("DashPanel"),
-            Margin = new Thickness(0, 0, 0, 10)
-        };
+        var tiles = new UniformGrid { Columns = 4, Margin = new Thickness(0, 12, 0, 0) };
+        tiles.Children.Add(BuildTile(Find(snapshot.Npu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "NPU"));
+        tiles.Children.Add(BuildTile(Find(snapshot.Dgpu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "RTX (dGPU)"));
+        tiles.Children.Add(BuildTile(Find(snapshot.Cpu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "CPU"));
+        tiles.Children.Add(BuildTile(Find(snapshot.Cpu, "RAM use") ?? new XpuMetric("RAM use", "n/d", "%"), "RAM"));
+        return BuildCardShell("At a glance", Loc.T("The four figures to check first."), "AccentBrush", null, tiles, null);
+    }
 
-        var body = new StackPanel();
+    private static XpuMetric? Find(XpuDevice device, string label)
+    {
+        foreach (var metric in device.Metrics)
+            if (string.Equals(metric.Label, label, StringComparison.OrdinalIgnoreCase)) return metric;
+        return null;
+    }
 
-        var header = new StackPanel { Orientation = Orientation.Horizontal };
-        header.Children.Add(new Border
-        {
-            Width = 3,
-            Height = 14,
-            Margin = new Thickness(0, 0, 8, 0),
-            VerticalAlignment = System.Windows.VerticalAlignment.Center,
-            Background = (Brush)FindResource("AccentBrush")
-        });
-        header.Children.Add(new TrackedTextBlock
-        {
-            Style = (Style)FindResource("CardTitle"),
-            Text = Loc.T(device.Title).ToUpperInvariant()
-        });
-        if (!string.IsNullOrWhiteSpace(device.Subtitle))
-        {
-            header.Children.Add(new TextBlock
-            {
-                Text = device.Subtitle,
-                FontSize = 10.5,
-                Margin = new Thickness(10, 0, 0, 0),
-                VerticalAlignment = System.Windows.VerticalAlignment.Center,
-                Foreground = (Brush)FindResource("TextMutedBrush")
-            });
-        }
-        body.Children.Add(header);
-
+    private FrameworkElement BuildCard(XpuDevice device, string accentKey, string? badge = null)
+    {
         if (device.Metrics.Count == 0 && device.Details.Count == 0)
         {
-            body.Children.Add(new TextBlock
+            var empty = new TextBlock
             {
                 Text = "n/d",
                 FontSize = 10,
                 Margin = new Thickness(0, 10, 0, 0),
                 Foreground = (Brush)FindResource("TextMutedBrush")
-            });
-            card.Child = body;
-            return card;
+            };
+            return BuildCardShell(device.Title, device.Subtitle, accentKey, badge, null, new[] { empty });
         }
 
-        var lines = new List<string>();
-        foreach (var detail in device.Details)
-            if (!string.IsNullOrWhiteSpace(detail)) lines.Add(Loc.T(detail));
-
+        FrameworkElement? content = null;
         if (device.Metrics.Count > 0)
         {
             var tiles = new UniformGrid
@@ -160,35 +142,129 @@ public sealed partial class XpuPage : UserControl
             };
             foreach (var metric in device.Metrics)
                 tiles.Children.Add(BuildTile(metric));
-            body.Children.Add(tiles);
+            content = tiles;
         }
 
-        if (lines.Count > 0)
+        var footer = new List<FrameworkElement>();
+        var anyDetail = false;
+        foreach (var detail in device.Details)
         {
-            var footer = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
-            footer.Children.Add(new Border
+            if (string.IsNullOrWhiteSpace(detail)) continue;
+            if (!anyDetail)
             {
-                Height = 1,
-                Margin = new Thickness(0, 0, TileGap, 8),
-                Background = (Brush)FindResource("LineBrush")
-            });
-            foreach (var line in lines)
-            {
-                footer.Children.Add(new TextBlock
+                footer.Add(new Border
                 {
-                    Text = line,
-                    FontSize = 10,
-                    TextWrapping = TextWrapping.Wrap,
-                    LineHeight = 16,
-                    Margin = new Thickness(0, 0, 0, 3),
-                    Foreground = (Brush)FindResource("TextMutedBrush")
+                    Height = 1,
+                    Margin = new Thickness(0, 4, TileGap, 8),
+                    Background = (Brush)FindResource("LineBrush")
                 });
+                anyDetail = true;
             }
-            body.Children.Add(footer);
+            footer.Add(BuildDetailLine(Loc.T(detail)));
         }
+
+        return BuildCardShell(device.Title, device.Subtitle, accentKey, badge, content, footer);
+    }
+
+    private FrameworkElement BuildCardShell(string title, string subtitle, string accentKey, string? badge,
+        FrameworkElement? content, IEnumerable<FrameworkElement>? footer)
+    {
+        var card = new ChamferedBorder
+        {
+            Style = (Style)FindResource("DashPanel"),
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+
+        var body = new StackPanel();
+
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
+        titleRow.Children.Add(new Border
+        {
+            Width = 3,
+            Height = 14,
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = System.Windows.VerticalAlignment.Center,
+            Background = (Brush)FindResource(accentKey)
+        });
+        titleRow.Children.Add(new TrackedTextBlock
+        {
+            Style = (Style)FindResource("CardTitle"),
+            Text = Loc.T(title).ToUpperInvariant()
+        });
+        if (!string.IsNullOrWhiteSpace(subtitle))
+        {
+            var sub = new TextBlock
+            {
+                Text = subtitle,
+                FontSize = 10.5,
+                Margin = new Thickness(10, 0, 0, 0),
+                VerticalAlignment = System.Windows.VerticalAlignment.Center,
+                Foreground = (Brush)FindResource("TextMutedBrush")
+            };
+            titleRow.Children.Add(sub);
+        }
+        Grid.SetColumn(titleRow, 0);
+        header.Children.Add(titleRow);
+
+        if (!string.IsNullOrWhiteSpace(badge))
+        {
+            var pill = new Border
+            {
+                Padding = new Thickness(7, 2, 7, 2),
+                VerticalAlignment = System.Windows.VerticalAlignment.Center,
+                BorderBrush = (Brush)FindResource("LineBrush"),
+                BorderThickness = new Thickness(1),
+                Background = (Brush)FindResource("WellBrush"),
+                Child = new TextBlock
+                {
+                    Text = badge,
+                    FontSize = 8,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = (Brush)FindResource("TextDimBrush")
+                }
+            };
+            Grid.SetColumn(pill, 1);
+            header.Children.Add(pill);
+        }
+        body.Children.Add(header);
+
+        if (content is not null) body.Children.Add(content);
+        if (footer is not null)
+            foreach (var element in footer) body.Children.Add(element);
 
         card.Child = body;
         return card;
+    }
+
+    private FrameworkElement BuildDetailLine(string detail)
+    {
+        var block = new TextBlock
+        {
+            FontSize = 10,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 16,
+            Margin = new Thickness(0, 0, TileGap, 3),
+            Foreground = (Brush)FindResource("TextMutedBrush")
+        };
+        var cut = detail.IndexOf(": ", StringComparison.Ordinal);
+        if (cut > 0)
+        {
+            block.Inlines.Add(new Run(detail[..(cut + 1)])
+            {
+                FontWeight = FontWeights.SemiBold,
+                Foreground = (Brush)FindResource("TextDimBrush")
+            });
+            block.Inlines.Add(new Run(detail[(cut + 1)..]));
+        }
+        else
+        {
+            block.Inlines.Add(new Run(detail));
+        }
+        return block;
     }
 
     // Fill the card width evenly: 1 to 4 metrics take one row, 6 take two rows of 3, 12 three rows of 4.
@@ -199,7 +275,7 @@ public sealed partial class XpuPage : UserControl
         return 3;
     }
 
-    private FrameworkElement BuildTile(XpuMetric metric)
+    private FrameworkElement BuildTile(XpuMetric metric, string? labelOverride = null)
     {
         var primary = (Brush)FindResource("TextPrimaryBrush");
         var dim = (Brush)FindResource("TextDimBrush");
@@ -210,7 +286,7 @@ public sealed partial class XpuPage : UserControl
 
         stack.Children.Add(new TextBlock
         {
-            Text = Loc.T(metric.Label).ToUpperInvariant(),
+            Text = (labelOverride ?? DisplayLabel(metric.Label)).ToUpperInvariant(),
             FontSize = 8.5,
             FontWeight = FontWeights.Bold,
             Foreground = dim
@@ -266,7 +342,7 @@ public sealed partial class XpuPage : UserControl
             stack.Children.Add(track);
         }
 
-        return new Border
+        var tile = new Border
         {
             Margin = new Thickness(0, 0, TileGap, TileGap),
             Padding = new Thickness(12, 10, 12, 10),
@@ -275,5 +351,70 @@ public sealed partial class XpuPage : UserControl
             BorderThickness = new Thickness(1),
             Child = stack
         };
+        if (missing) tile.Opacity = 0.7;
+
+        var help = TooltipFor(metric.Label);
+        ToolTipService.SetInitialShowDelay(tile, 400);
+        ToolTipService.SetShowDuration(tile, 15000);
+        ToolTipService.SetToolTip(tile, missing
+            ? Loc.T("n/d: this value is not exposed on this device.") + (help.Length > 0 ? "\n" + help : "")
+            : help.Length > 0 ? help : DisplayLabel(metric.Label));
+        return tile;
+    }
+
+    /// <summary>Plain-language name shown on the tile (the observer keeps short technical keys).</summary>
+    private static string DisplayLabel(string label) => label switch
+    {
+        "Temp" => "Temperature",
+        "Freq" => "Frequency",
+        "Dispatch/s" => "Dispatches/s",
+        "TPS est" => "Est. speed",
+        "Contexts" => "Contexts",
+        "Mem" => "Memory",
+        "Fail rate" => "Error rate",
+        "Shared mem" => "Shared memory",
+        "Dedicated" => "Dedicated memory",
+        "RAM use" => "RAM in use",
+        "Processes" => "Running",
+        _ => label
+    };
+
+    /// <summary>One line that says what the number means, shown on hover.</summary>
+    private static string TooltipFor(string label)
+    {
+        var text = label switch
+        {
+            "Load" => "Share of the time the device is working. 100 % means fully busy.",
+            "Temp" => "Current temperature read from the device sensor.",
+            "Power" => "Power draw now, in watts.",
+            "Freq" => "Current clock frequency.",
+            "Dispatch/s" => "Work items the NPU starts per second. It falls to zero when the model is idle.",
+            "TPS est" => "Estimated text speed, in tokens per second, from the NPU counters.",
+            "Contexts" => "Active NPU work contexts (programs that use the NPU).",
+            "Memory" => "Memory reported for the NPU.",
+            "Kernels" => "NPU kernels run since the driver started.",
+            "Submissions" => "Work batches sent to the NPU since the driver started.",
+            "Errors" => "NPU errors counted since the driver started.",
+            "Error rate" => "Share of NPU work that failed.",
+            "Shared mem" => "Memory shared with the system RAM, as Windows reports it.",
+            "Dedicated" => "Memory reserved for the graphics device.",
+            "Cores" => "Logical processors seen by Windows.",
+            "RAM" => "RAM in use compared with the total RAM.",
+            "RAM in use" => "Share of the total RAM in use.",
+            "VRAM" => "GPU memory in use compared with the total GPU memory.",
+            "Running" => "Processes that use the NPU, the dGPU or the iGPU.",
+            "NPU users" => "Processes with an active NPU context.",
+            _ => label.Contains("prefill", StringComparison.OrdinalIgnoreCase)
+                ? "Benchmark result, in tokens per second: reading a prompt (prefill). Measured once, not live."
+                : label.Contains("gen", StringComparison.OrdinalIgnoreCase)
+                    ? "Benchmark result, in tokens per second: writing the answer (generation). Measured once, not live."
+                    : label.Contains("emb", StringComparison.OrdinalIgnoreCase)
+                        ? "Benchmark result, in tokens per second for embeddings. Measured once, not live."
+                        : label.StartsWith("NPU", StringComparison.OrdinalIgnoreCase) || label.StartsWith("RTX", StringComparison.OrdinalIgnoreCase) ||
+                          label.StartsWith("880M", StringComparison.OrdinalIgnoreCase) || label.StartsWith("CPU", StringComparison.OrdinalIgnoreCase)
+                            ? "Benchmark result from our runs, not a live value."
+                            : ""
+        };
+        return Loc.T(text);
     }
 }
