@@ -28,6 +28,7 @@ public sealed partial class XpuPage : UserControl
     private bool _busy;
     private bool _visible;
     private readonly List<string> _history = new();
+    private XpuSnapshot? _lastSnapshot;
 
     public XpuPage()
     {
@@ -64,6 +65,28 @@ public sealed partial class XpuPage : UserControl
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => _ = RefreshAsync();
+
+    private void Export_Click(object sender, RoutedEventArgs e) => _ = ExportAsync();
+
+    private async Task ExportAsync()
+    {
+        if (_lastSnapshot is null)
+        {
+            StatusText.Text = Loc.T("Nothing to export yet.");
+            return;
+        }
+        try
+        {
+            var folder = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            var path = System.IO.Path.Combine(folder, $"xpu-snapshot-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+            await System.IO.File.WriteAllLinesAsync(path, _lastSnapshot.AllLines());
+            StatusText.Text = Loc.T("Exported: " + path);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = Loc.T("Export failed: " + ex.Message);
+        }
+    }
 
     private void UpdateObserver_Click(object sender, RoutedEventArgs e) => _ = UpdateObserverAsync();
 
@@ -119,6 +142,7 @@ public sealed partial class XpuPage : UserControl
                 return;
             }
 
+            _lastSnapshot = snapshot;
             CardsHost.Children.Clear();
             CardsHost.Children.Add(BuildSummary(snapshot));
             CardsHost.Children.Add(BuildCard(snapshot.Npu, "AccentBrush"));
