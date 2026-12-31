@@ -26,6 +26,8 @@
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom">
                 <TextBlock x:Name="UpdatedText" VerticalAlignment="Center" FontSize="9.5" Margin="0,0,8,0"
                            Foreground="{DynamicResource TextDimBrush}" Text=""/>
+                <Button x:Name="UpdateObserverButton" Style="{StaticResource SmallButton}" Content="Update observer"
+                        Height="26" Padding="12,0" Margin="0,0,8,0" Click="UpdateObserver_Click"/>
                 <Button x:Name="RefreshButton" Style="{StaticResource SmallButton}" Content="Refresh"
                         Height="26" Padding="12,0" Click="Refresh_Click"/>
             </StackPanel>

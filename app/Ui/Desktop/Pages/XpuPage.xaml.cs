@@ -65,6 +65,46 @@ public sealed partial class XpuPage : UserControl
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => _ = RefreshAsync();
 
+    private void UpdateObserver_Click(object sender, RoutedEventArgs e) => _ = UpdateObserverAsync();
+
+    private async Task UpdateObserverAsync()
+    {
+        StatusText.Text = Loc.T("Updating observer...");
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("git",
+                "-C \"E:\\Documents\\xpu-observer\" pull --ff-only")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var process = System.Diagnostics.Process.Start(psi);
+            if (process is null)
+            {
+                StatusText.Text = Loc.T("Update failed: git not found.");
+                return;
+            }
+            var output = await process.StandardOutput.ReadToEndAsync();
+            var error = await process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            if (process.ExitCode == 0)
+            {
+                var message = string.IsNullOrWhiteSpace(output) ? "Observer up to date." : output.Trim();
+                StatusText.Text = Loc.T(message);
+            }
+            else
+            {
+                StatusText.Text = Loc.T("Update failed: " + error.Trim());
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = Loc.T("Update failed: " + ex.Message);
+        }
+    }
+
     private async Task RefreshAsync()
     {
         if (_busy) return;
