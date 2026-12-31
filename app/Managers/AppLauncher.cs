@@ -52,8 +52,8 @@ public static class AppLauncher
         var artModelId = Path.GetFileName(artModel);
         var artDisplay = File.Exists(qwen4) ? "Qwen4 35B (ArtLite NPU)" : "Qwen3.5 4B (ArtLite NPU)";
         var artContext = File.Exists(qwen4) ? 32768 : 4096;
-        // Qwen4: the auto expert pool grows with free RAM and can overflow the NPU heap; 128 experts fit.
-        var artArgs = $"-m \"{artModel}\" -c {artContext} --port 8081 --no-ui" + (File.Exists(qwen4) ? " --moe-slots 128" : "");
+        // Qwen4: the auto expert pool grows with free RAM and can overflow the NPU heap; 64 experts fit (reduced from 128 to limit commit charge).
+        var artArgs = $"-m \"{artModel}\" -c {artContext} --port 8081 --no-ui" + (File.Exists(qwen4) ? " --moe-slots 64" : "");
 
         var list = new List<AppEntry>
         {
