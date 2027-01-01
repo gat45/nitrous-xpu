@@ -208,10 +208,28 @@ public sealed partial class XpuPage : UserControl
             _lastSnapshot = snapshot;
             CardsHost.Children.Clear();
             CardsHost.Children.Add(BuildSummary(snapshot));
-            CardsHost.Children.Add(BuildCard(snapshot.Npu, "AccentBrush"));
-            CardsHost.Children.Add(BuildCard(snapshot.Dgpu, "SuccessBrush"));
-            CardsHost.Children.Add(BuildCard(snapshot.Igpu, "CyanBrush"));
-            CardsHost.Children.Add(BuildCard(snapshot.Cpu, "WarnBrush"));
+            // Row 1: NPU + dGPU side by side
+            var row1 = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+            row1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var npuCard = BuildCard(snapshot.Npu, "AccentBrush");
+            var dgpuCard = BuildCard(snapshot.Dgpu, "SuccessBrush");
+            Grid.SetColumn(npuCard, 0);
+            Grid.SetColumn(dgpuCard, 1);
+            row1.Children.Add(npuCard);
+            row1.Children.Add(dgpuCard);
+            CardsHost.Children.Add(row1);
+            // Row 2: iGPU + CPU side by side
+            var row2 = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+            row2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var igpuCard = BuildCard(snapshot.Igpu, "CyanBrush");
+            var cpuCard = BuildCard(snapshot.Cpu, "WarnBrush");
+            Grid.SetColumn(igpuCard, 0);
+            Grid.SetColumn(cpuCard, 1);
+            row2.Children.Add(igpuCard);
+            row2.Children.Add(cpuCard);
+            CardsHost.Children.Add(row2);
             CardsHost.Children.Add(BuildCard(snapshot.Processes, "TextMutedBrush"));
             CardsHost.Children.Add(BuildCard(snapshot.Reference, "TextDimBrush", "BENCHMARKS, NOT LIVE"));
 
@@ -239,7 +257,7 @@ public sealed partial class XpuPage : UserControl
     /// <summary>Short strip at the top: the four overall figures a user checks first.</summary>
     private FrameworkElement BuildSummary(XpuSnapshot snapshot)
     {
-        var tiles = new UniformGrid { Columns = 4, Margin = new Thickness(0, 12, 0, 0) };
+        var tiles = new UniformGrid { Columns = 4, Margin = new Thickness(0, 6, 0, 0) };
         tiles.Children.Add(BuildTile(Find(snapshot.Npu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "NPU", "AccentBrush"));
         tiles.Children.Add(BuildTile(Find(snapshot.Dgpu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "RTX (dGPU)", "SuccessBrush"));
         tiles.Children.Add(BuildTile(Find(snapshot.Cpu, "Load") ?? new XpuMetric("Load", "n/d", "%"), "CPU", "WarnBrush"));
@@ -274,7 +292,7 @@ public sealed partial class XpuPage : UserControl
             var tiles = new UniformGrid
             {
                 Columns = ColumnsFor(device.Metrics.Count),
-                Margin = new Thickness(0, 12, 0, 0)
+                Margin = new Thickness(0, 6, 0, 0)
             };
             foreach (var metric in device.Metrics)
                 tiles.Children.Add(BuildTile(metric, null, accentKey));
@@ -291,7 +309,7 @@ public sealed partial class XpuPage : UserControl
                 footer.Add(new Border
                 {
                     Height = 1,
-                    Margin = new Thickness(0, 4, TileGap, 8),
+                    Margin = new Thickness(0, 2, TileGap, 4),
                     Background = (Brush)FindResource("LineBrush")
                 });
                 anyDetail = true;
@@ -308,7 +326,7 @@ public sealed partial class XpuPage : UserControl
         var card = new ChamferedBorder
         {
             Style = (Style)FindResource("DashPanel"),
-            Margin = new Thickness(0, 0, 0, 6)
+            Margin = new Thickness(0, 0, 4, 4)
         };
 
         var body = new StackPanel();
@@ -448,7 +466,7 @@ public sealed partial class XpuPage : UserControl
         var valueRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 2, 0, 0)
+            Margin = new Thickness(0, 1, 0, 0)
         };
         valueRow.Children.Add(new TextBlock
         {
@@ -489,7 +507,7 @@ public sealed partial class XpuPage : UserControl
                     Foreground = muted
                 });
             }
-            var gaugeSize = 48.0;
+            var gaugeSize = 36.0;
             var gauge = new RadialArcGauge
             {
                 Width = gaugeSize,
