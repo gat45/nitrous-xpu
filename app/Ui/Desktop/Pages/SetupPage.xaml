@@ -1,4 +1,4 @@
-<UserControl x:Class="Nitrous.Ui.Desktop.Pages.SetupPage"
+﻿<UserControl x:Class="Nitrous.Ui.Desktop.Pages.SetupPage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:Nitrous.Localization"
@@ -112,10 +112,11 @@
 
                     <!-- Left: Battery + Calibration -->
                     <StackPanel Grid.Column="0">
-                        <Border Style="{StaticResource CardPanel}" Margin="0,0,0,10">
+                        <Border Style="{StaticResource CardPanel}" Margin="0,0,0,8">
                             <StackPanel>
                                 <Grid Margin="0,0,0,8">
-                                    <controls:TrackedTextBlock Style="{StaticResource SectionTitle}" Text="{loc:Tr S0488}"/>
+                                    <controls:TrackedTextBlock Style="{StaticResource SectionTitle}" Text="{loc:Tr S0488}"
+                                                  Foreground="{DynamicResource SuccessBrush}"/>
                                     <Border x:Name="BatteryCyclesChip" HorizontalAlignment="Right">
                                         <Border.Style>
                                             <Style TargetType="Border" BasedOn="{StaticResource PillChip}">
@@ -226,7 +227,8 @@
                         <Border x:Name="BatteryCalibrationCard" Style="{StaticResource CardPanel}" Visibility="Collapsed">
                             <StackPanel>
                                 <Grid Margin="0,0,0,8">
-                                    <controls:TrackedTextBlock Style="{StaticResource SectionTitle}" Text="{loc:Tr S0493}"/>
+                                    <controls:TrackedTextBlock Style="{StaticResource SectionTitle}" Text="{loc:Tr S0493}"
+                                                  Foreground="{DynamicResource WarnBrush}"/>
                                     <Border HorizontalAlignment="Right" Style="{StaticResource PillChip}">
                                         <TextBlock x:Name="BatteryCalibrationChip" Text="{loc:Tr S0771}" FontSize="8.5"
                                                    Foreground="{DynamicResource TextMutedBrush}"/>
@@ -275,10 +277,11 @@
 
                     <!-- Right: Automation + App profiles -->
                     <StackPanel Grid.Column="2">
-                        <Border Style="{StaticResource CardPanel}" Margin="0,0,0,10">
+                        <Border Style="{StaticResource CardPanel}" Margin="0,0,0,8">
                             <StackPanel>
                                 <Grid Margin="0,0,0,6">
-                                    <controls:TrackedTextBlock Style="{StaticResource SectionTitle}" Text="{loc:Tr S0774}"/>
+                                    <controls:TrackedTextBlock Style="{StaticResource SectionTitle}" Text="{loc:Tr S0774}"
+                                                  Foreground="{DynamicResource AccentBrush}"/>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                         <Border Style="{StaticResource PillChip}" Margin="0,0,10,0">
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -327,7 +330,8 @@
                         <Border Style="{StaticResource CardPanel}">
                             <StackPanel>
                                 <Grid Margin="0,0,0,6">
-                                    <controls:TrackedTextBlock Style="{StaticResource SectionTitle}" Text="{loc:Tr S0499}"/>
+                                    <controls:TrackedTextBlock Style="{StaticResource SectionTitle}" Text="{loc:Tr S0499}"
+                                                  Foreground="{DynamicResource CyanBrush}"/>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                         <TextBlock x:Name="AppProfileActiveText" Text="{loc:Tr S0082}" FontSize="8.5"
                                                    Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,10,0"

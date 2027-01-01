@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -52,6 +52,7 @@ public sealed partial class DesktopDashboard : Window
     // window was the largest part of the launch burst, and most sessions never open SETUP.
     private SiliconPage? _silicon;
     private XpuPage? _xpu;
+    private BenchPage? _bench;
     private AppsPage? _apps;
     private LightPage? _light;
     private SetupPage? _setup;
@@ -694,6 +695,7 @@ public sealed partial class DesktopDashboard : Window
     private void NavScenesBtn_Click(object sender, RoutedEventArgs e) => ShowPage(3);
     private void NavXpuBtn_Click(object sender, RoutedEventArgs e) => ShowPage(5);
     private void NavAppsBtn_Click(object sender, RoutedEventArgs e) => ShowPage(6);
+    private void NavBenchBtn_Click(object sender, RoutedEventArgs e) => ShowPage(7);
     private void NavSetBtn_Click(object sender, RoutedEventArgs e) => ShowPage(4);
 
     private void GotoSilicon_Click(object sender, RoutedEventArgs e) => ShowPage(1);
@@ -718,6 +720,7 @@ public sealed partial class DesktopDashboard : Window
         4 => Setup,
         5 => Xpu,
         6 => Apps,
+        7 => Bench,
         _ => DashPage
     };
 
@@ -759,6 +762,9 @@ public sealed partial class DesktopDashboard : Window
         if (index == 6) Apps.Visibility = Visibility.Visible;
         else if (_apps is not null) _apps.Visibility = Visibility.Collapsed;
 
+        if (index == 7) Bench.Visibility = Visibility.Visible;
+        else if (_bench is not null) _bench.Visibility = Visibility.Collapsed;
+
         // The category slide starts in this frame. ShowCategory is deferred for its firmware reads,
         // and starting the slide there instead left the content parked at the offset for ~60 ms -
         // a pop and then a slide, which reads as a bounce.
@@ -777,6 +783,7 @@ public sealed partial class DesktopDashboard : Window
         if (index != 2) _light?.OnHidden();
         if (index != 5) _xpu?.OnHidden();
         if (index != 6) _apps?.OnHidden();
+        if (index != 7) _bench?.OnHidden();
 
         var target = index;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
@@ -789,6 +796,7 @@ public sealed partial class DesktopDashboard : Window
             if (target == 4) _setup?.ShowCategory();
             if (target == 5) _xpu?.OnShown();
             if (target == 6) _apps?.OnShown();
+            if (target == 7) _bench?.OnShown();
 
             if (target != 0) return;
 
@@ -804,9 +812,9 @@ public sealed partial class DesktopDashboard : Window
 
     private void ApplyNavColours()
     {
-        var icons = new[] { NavDashIcon, NavGpuIcon, NavKeyboardIcon, NavScenesIcon, NavSetIcon, NavXpuIcon, NavAppsIcon };
-        var labels = new[] { NavDashText, NavGpuText, NavKeyboardText, NavScenesText, NavSetText, NavXpuText, NavAppsText };
-        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn, NavXpuBtn, NavAppsBtn };
+        var icons = new[] { NavDashIcon, NavGpuIcon, NavKeyboardIcon, NavScenesIcon, NavSetIcon, NavXpuIcon, NavAppsIcon, NavBenchIcon };
+        var labels = new[] { NavDashText, NavGpuText, NavKeyboardText, NavScenesText, NavSetText, NavXpuText, NavAppsText, NavBenchText };
+        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn, NavXpuBtn, NavAppsBtn, NavBenchBtn };
 
         for (var i = 0; i < icons.Length; i++)
         {
@@ -831,7 +839,7 @@ public sealed partial class DesktopDashboard : Window
     /// </summary>
     private void MoveNavIndicator()
     {
-        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn, NavXpuBtn, NavAppsBtn };
+        var buttons = new[] { NavDashBtn, NavGpuBtn, NavKeyboardBtn, NavScenesBtn, NavSetBtn, NavXpuBtn, NavAppsBtn, NavBenchBtn };
         if (_page < 0 || _page >= buttons.Length) return;
 
         var button = buttons[_page];
@@ -1401,6 +1409,7 @@ public sealed partial class DesktopDashboard : Window
     private ScenesPage Scenes => _scenes ??= Add(new ScenesPage());
     private XpuPage Xpu => _xpu ??= Add(new XpuPage());
     private AppsPage Apps => _apps ??= Add(new AppsPage());
+    private BenchPage Bench => _bench ??= Add(new BenchPage());
 
     private T Add<T>(T page) where T : UIElement
     {
