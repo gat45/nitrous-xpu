@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace Nitrous.Managers;
 
 /// <summary>One tile on the XPU page: short label, big value, unit, optional 0..1 bar.</summary>
-public sealed record XpuMetric(string Label, string Value, string Unit, double? Fraction = null);
+public sealed record XpuMetric(string Label, string Value, string Unit, double? Fraction = null, string? ValueBrushKey = null);
 
 /// <summary>One card on the XPU page: title, subtitle (device name), tiles and small detail lines.</summary>
 public sealed record XpuDevice(

@@ -264,6 +264,30 @@ public sealed partial class XpuPage : UserControl
         return BuildCardShell("At a glance", Loc.T("The four figures to check first."), "AccentBrush", null, tiles, null);
     }
 
+    private static string LabelColor(string label)
+    {
+        return label.ToLowerInvariant() switch
+        {
+            "load" => "AccentBrush",
+            "temp" => "WarnBrush",
+            "power" => "SuccessBrush",
+            "freq" => "CyanBrush",
+            "dispatch/s" => "AccentBrush",
+            "tps est" => "SuccessBrush",
+            "contexts" => "CyanBrush",
+            "mem" => "WarnBrush",
+            "kernels" => "AccentBrush",
+            "submissions" => "SuccessBrush",
+            "errors" => "DangerBrush",
+            "fail rate" => "DangerBrush",
+            "cores" => "CyanBrush",
+            "ram" => "WarnBrush",
+            "ram use" => "WarnBrush",
+            "vram" => "SuccessBrush",
+            _ => "AccentBrush"
+        };
+    }
+
     private static XpuMetric? Find(XpuDevice device, string label)
     {
         foreach (var metric in device.Metrics)
@@ -452,6 +476,8 @@ public sealed partial class XpuPage : UserControl
         var muted = (Brush)FindResource("TextMutedBrush");
         var missing = string.IsNullOrEmpty(metric.Value) || metric.Value == "n/d";
 
+        var labelColor = metric.ValueBrushKey ?? LabelColor(metric.Label);
+
         var stack = new StackPanel();
 
         stack.Children.Add(new TextBlock
@@ -514,7 +540,7 @@ public sealed partial class XpuPage : UserControl
                 Value = clamped * 100,
                 TrackBrush = (Brush)FindResource(accentKey ?? "TrackBrush"),
                 TickBrush = (Brush)FindResource("Line2Brush"),
-                ValueBrush = (Brush)FindResource("CyanBrush"),
+                ValueBrush = (Brush)FindResource(labelColor),
                 InnerBrush = (Brush)FindResource("LineBrush"),
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
                 Margin = new Thickness(0, 4, 0, 0)
