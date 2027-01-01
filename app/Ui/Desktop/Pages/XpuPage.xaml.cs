@@ -292,7 +292,7 @@ public sealed partial class XpuPage : UserControl
             var tiles = new UniformGrid
             {
                 Columns = ColumnsFor(device.Metrics.Count),
-                Margin = new Thickness(0, 6, 0, 0)
+                Margin = new Thickness(0, 3, 0, 0)
             };
             foreach (var metric in device.Metrics)
                 tiles.Children.Add(BuildTile(metric, null, accentKey));
@@ -309,7 +309,7 @@ public sealed partial class XpuPage : UserControl
                 footer.Add(new Border
                 {
                     Height = 1,
-                    Margin = new Thickness(0, 2, TileGap, 4),
+                    Margin = new Thickness(0, 1, TileGap, 2),
                     Background = (Brush)FindResource("LineBrush")
                 });
                 anyDetail = true;
@@ -326,7 +326,7 @@ public sealed partial class XpuPage : UserControl
         var card = new ChamferedBorder
         {
             Style = (Style)FindResource("DashPanel"),
-            Margin = new Thickness(0, 0, 4, 4)
+            Margin = new Thickness(0, 0, 2, 2)
         };
 
         var body = new StackPanel();
@@ -503,19 +503,19 @@ public sealed partial class XpuPage : UserControl
                     Text = clamped.ToString("P0"),
                     FontSize = 9,
                     HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                    Margin = new Thickness(0, 6, 0, 0),
+                    Margin = new Thickness(0, 3, 0, 0),
                     Foreground = muted
                 });
             }
-            var gaugeSize = 36.0;
+            var gaugeSize = 24.0;
             var gauge = new RadialArcGauge
             {
                 Width = gaugeSize,
                 Height = gaugeSize,
                 Value = clamped * 100,
-                TrackBrush = (Brush)FindResource("TrackBrush"),
+                TrackBrush = (Brush)FindResource(accentKey ?? "TrackBrush"),
                 TickBrush = (Brush)FindResource("Line2Brush"),
-                ValueBrush = barBrush,
+                ValueBrush = (Brush)FindResource("CyanBrush"),
                 InnerBrush = (Brush)FindResource("LineBrush"),
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
                 Margin = new Thickness(0, 4, 0, 0)
