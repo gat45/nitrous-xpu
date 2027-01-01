@@ -207,28 +207,15 @@ public sealed partial class XpuPage : UserControl
 
             _lastSnapshot = snapshot;
             CardsHost.Children.Clear();
-            // Row 1: NPU + dGPU side by side
-            var row1 = new Grid { Margin = new Thickness(0, 0, 0, 4) };
-            row1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            // Compact single-column layout: all cards stacked, minimal spacing
             var npuCard = BuildCard(snapshot.Npu, "AccentBrush");
+            CardsHost.Children.Add(npuCard);
             var dgpuCard = BuildCard(snapshot.Dgpu, "SuccessBrush");
-            Grid.SetColumn(npuCard, 0);
-            Grid.SetColumn(dgpuCard, 1);
-            row1.Children.Add(npuCard);
-            row1.Children.Add(dgpuCard);
-            CardsHost.Children.Add(row1);
-            // Row 2: iGPU + CPU side by side
-            var row2 = new Grid { Margin = new Thickness(0, 0, 0, 4) };
-            row2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            CardsHost.Children.Add(dgpuCard);
             var igpuCard = BuildCard(snapshot.Igpu, "CyanBrush");
+            CardsHost.Children.Add(igpuCard);
             var cpuCard = BuildCard(snapshot.Cpu, "WarnBrush");
-            Grid.SetColumn(igpuCard, 0);
-            Grid.SetColumn(cpuCard, 1);
-            row2.Children.Add(igpuCard);
-            row2.Children.Add(cpuCard);
-            CardsHost.Children.Add(row2);
+            CardsHost.Children.Add(cpuCard);
             CardsHost.Children.Add(BuildCard(snapshot.Processes, "TextMutedBrush"));
             CardsHost.Children.Add(BuildCard(snapshot.Reference, "TextDimBrush", "BENCHMARKS, NOT LIVE"));
 
@@ -349,7 +336,7 @@ public sealed partial class XpuPage : UserControl
         var card = new ChamferedBorder
         {
             Style = (Style)FindResource("DashPanel"),
-            Margin = new Thickness(0, 0, 2, 2)
+            Margin = new Thickness(0, 0, 1, 1)
         };
 
         var body = new StackPanel();
@@ -532,7 +519,7 @@ public sealed partial class XpuPage : UserControl
                     Foreground = muted
                 });
             }
-            var gaugeSize = 20.0;
+            var gaugeSize = 16.0;
             var gauge = new RadialArcGauge
             {
                 Width = gaugeSize,
