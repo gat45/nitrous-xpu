@@ -13,13 +13,13 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <Grid Grid.Row="0" Margin="20,10,20,8">
+        <Grid Grid.Row="0" Margin="12,6,12,4">
             <StackPanel>
-                <TextBlock x:Name="EyebrowText" FontSize="8" FontWeight="Bold" Margin="0,0,0,6"
+                <TextBlock x:Name="EyebrowText" FontSize="7" FontWeight="Bold" Margin="0,0,0,4"
                            Foreground="{DynamicResource TextDimBrush}" Text="TELEMETRY"/>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
                     <controls:TrackedTextBlock x:Name="TitleText" Style="{StaticResource PageTitle}" Text="XPU"/>
-                    <TextBlock x:Name="SubtitleText" FontSize="10" Margin="8,0,0,2" VerticalAlignment="Bottom"
+                    <TextBlock x:Name="SubtitleText" FontSize="9" Margin="6,0,0,1" VerticalAlignment="Bottom"
                                Foreground="{DynamicResource TextDimBrush}" Text="NPU, 880M, GPU and CPU in one place."/>
                 </StackPanel>
             </StackPanel>
@@ -27,35 +27,35 @@
                 <TextBlock x:Name="UpdatedText" VerticalAlignment="Center" FontSize="9.5" Margin="0,0,8,0"
                            Foreground="{DynamicResource TextDimBrush}" Text=""/>
                 <Button x:Name="NpuModeButton" Style="{StaticResource SmallButton}" Content="NPU Mode"
-                        Height="26" Padding="12,0" Margin="0,0,8,0" Click="NpuMode_Click"/>
-                <Button x:Name="ConfigureObserverButton" Style="{StaticResource SmallButton}" Content="Configure observer"
-                        Height="26" Padding="12,0" Margin="0,0,8,0" Click="ConfigureObserver_Click"/>
-                <Button x:Name="UpdateObserverButton" Style="{StaticResource SmallButton}" Content="Update observer"
-                        Height="26" Padding="12,0" Margin="0,0,8,0" Click="UpdateObserver_Click"/>
+                        Height="22" Padding="8,0" Margin="0,0,4,0" Click="NpuMode_Click"/>
+                <Button x:Name="ConfigureObserverButton" Style="{StaticResource SmallButton}" Content="Configure"
+                        Height="22" Padding="8,0" Margin="0,0,4,0" Click="ConfigureObserver_Click"/>
+                <Button x:Name="UpdateObserverButton" Style="{StaticResource SmallButton}" Content="Update"
+                        Height="22" Padding="8,0" Margin="0,0,4,0" Click="UpdateObserver_Click"/>
                 <Button x:Name="ExportButton" Style="{StaticResource SmallButton}" Content="Export"
-                        Height="26" Padding="12,0" Margin="0,0,8,0" Click="Export_Click"/>
+                        Height="22" Padding="8,0" Margin="0,0,4,0" Click="Export_Click"/>
                 <Button x:Name="RefreshButton" Style="{StaticResource SmallButton}" Content="Refresh"
-                        Height="26" Padding="12,0" Click="Refresh_Click"/>
+                        Height="22" Padding="8,0" Click="Refresh_Click"/>
             </StackPanel>
         </Grid>
 
         <Border Grid.Row="0" Height="1" Margin="0,4,0,0" VerticalAlignment="Bottom" Background="{DynamicResource LineBrush}"/>
 
-        <ScrollViewer Grid.Row="1" Margin="20,10,12,12"
+        <ScrollViewer Grid.Row="1" Margin="12,6,8,6"
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       BorderThickness="0" FocusVisualStyle="{x:Null}" PanningMode="VerticalOnly">
             <ScrollViewer.Resources>
                 <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource DarkScrollBar}"/>
             </ScrollViewer.Resources>
-            <StackPanel Margin="0,0,8,0">
+            <StackPanel Margin="0,0,4,0">
                 <Border x:Name="BannerBorder" Margin="0,0,0,8" Padding="10,6" CornerRadius="4"
                         Background="{DynamicResource WarnBrush}" Visibility="Collapsed">
                     <TextBlock x:Name="BannerText" FontSize="10" TextWrapping="Wrap"
                                Foreground="{DynamicResource TextPrimaryBrush}" Text=""/>
                 </Border>
-                <TextBlock x:Name="StatusText" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,2"
+                <TextBlock x:Name="StatusText" FontSize="9" TextWrapping="Wrap" Margin="0,0,0,1"
                            Foreground="{DynamicResource TextMutedBrush}" Text=""/>
-                <TextBlock x:Name="LegendText" FontSize="9" TextWrapping="Wrap" Margin="0,0,0,10"
+                <TextBlock x:Name="LegendText" FontSize="8" TextWrapping="Wrap" Margin="0,0,0,4"
                            Foreground="{DynamicResource TextDimBrush}" Text=""/>
 
                 <StackPanel x:Name="CardsHost"/>

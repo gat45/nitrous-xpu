@@ -291,7 +291,7 @@ public sealed partial class XpuPage : UserControl
             var tiles = new UniformGrid
             {
                 Columns = ColumnsFor(device.Metrics.Count),
-                Margin = new Thickness(0, 3, 0, 0)
+                Margin = new Thickness(0, 2, 0, 0)
             };
             foreach (var metric in device.Metrics)
                 tiles.Children.Add(BuildTile(metric, null, accentKey));
@@ -308,7 +308,7 @@ public sealed partial class XpuPage : UserControl
                 footer.Add(new Border
                 {
                     Height = 1,
-                    Margin = new Thickness(0, 1, TileGap, 2),
+                    Margin = new Thickness(0, 0, TileGap, 1),
                     Background = (Brush)FindResource("LineBrush")
                 });
                 anyDetail = true;
@@ -354,7 +354,7 @@ public sealed partial class XpuPage : UserControl
             var sub = new TextBlock
             {
                 Text = subtitle,
-                FontSize = 10.5,
+                FontSize = 9.5,
                 Margin = new Thickness(10, 0, 0, 0),
                 VerticalAlignment = System.Windows.VerticalAlignment.Center,
                 Foreground = (Brush)FindResource("TextMutedBrush")
@@ -414,10 +414,10 @@ public sealed partial class XpuPage : UserControl
     {
         var block = new TextBlock
         {
-            FontSize = 10,
+            FontSize = 8.5,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = 16,
-            Margin = new Thickness(0, 0, TileGap, 3),
+            LineHeight = 12,
+            Margin = new Thickness(0, 0, TileGap, 1),
             Foreground = (Brush)FindResource("TextMutedBrush")
         };
         var cut = detail.IndexOf(": ", StringComparison.Ordinal);
@@ -457,7 +457,7 @@ public sealed partial class XpuPage : UserControl
         stack.Children.Add(new TextBlock
         {
             Text = (labelOverride ?? DisplayLabel(metric.Label)).ToUpperInvariant(),
-            FontSize = 8.5,
+            FontSize = 8,
             FontWeight = FontWeights.Bold,
             Foreground = dim
         });
@@ -465,12 +465,12 @@ public sealed partial class XpuPage : UserControl
         var valueRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 1, 0, 0)
+            Margin = new Thickness(0, 0, 0, 0)
         };
         valueRow.Children.Add(new TextBlock
         {
             Text = missing ? "n/d" : metric.Value,
-            FontSize = missing ? 14 : 20,
+            FontSize = missing ? 10 : 14,
             FontWeight = FontWeights.Bold,
             Foreground = missing ? muted : (accentKey is not null ? (Brush)FindResource(accentKey) : primary)
         });
@@ -479,7 +479,7 @@ public sealed partial class XpuPage : UserControl
             valueRow.Children.Add(new TextBlock
             {
                 Text = metric.Unit,
-                FontSize = 10,
+                FontSize = 8,
                 Margin = new Thickness(4, 0, 0, 4),
                 VerticalAlignment = System.Windows.VerticalAlignment.Bottom,
                 Foreground = muted
@@ -502,7 +502,7 @@ public sealed partial class XpuPage : UserControl
                     Text = clamped.ToString("P0"),
                     FontSize = 9,
                     HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                    Margin = new Thickness(0, 3, 0, 0),
+                    Margin = new Thickness(0, 2, 0, 0),
                     Foreground = muted
                 });
             }
