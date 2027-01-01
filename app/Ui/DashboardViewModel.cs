@@ -486,6 +486,41 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _gpuTempValueText, value);
     }
 
+    private double _npuArcPercent;
+    public double NpuArcPercent
+    {
+        get => _npuArcPercent;
+        set => SetProperty(ref _npuArcPercent, value);
+    }
+
+    private string _npuTempValueText = "--";
+    public string NpuTempValueText
+    {
+        get => _npuTempValueText;
+        set => SetProperty(ref _npuTempValueText, value);
+    }
+
+    private string _npuUsageText = "--%";
+    public string NpuUsageText
+    {
+        get => _npuUsageText;
+        set => SetProperty(ref _npuUsageText, value);
+    }
+
+    private string _npuPowerText = "-- W";
+    public string NpuPowerText
+    {
+        get => _npuPowerText;
+        set => SetProperty(ref _npuPowerText, value);
+    }
+
+    private string _npuTempColor = ThemeManager.TextPrimaryHex;
+    public string NpuTempColor
+    {
+        get => _npuTempColor;
+        set => SetProperty(ref _npuTempColor, value);
+    }
+
     private string _temperatureUnitText = TemperatureDisplay.Unit;
     public string TemperatureUnitText
     {

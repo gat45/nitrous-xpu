@@ -45,8 +45,8 @@ public sealed record XpuSnapshot(
 
 /// <summary>
 /// Snapshot of the NPU / CPU / iGPU / dGPU through gat45/xpu-observer (Python one-shot --once).
-/// Source checkout: E:\Documents\xpu-observer\src (fallback: old artlite-fork copy).
-/// Runs with the system Python 3.14 (psutil installed); read-only.
+/// Source checkout path and Python path are configurable via a JSON file in AppData/Nitrous/xpu-observer.json.
+/// Falls back to auto-discovery of common locations. Read-only.
 /// Shows every value the observer returns; missing values are shown as "n/d".
 /// </summary>
 internal static class NpuObserver
@@ -57,13 +57,78 @@ internal static class NpuObserver
         "from xpu_observer.main import main\n" +
         "main()\n";
 
+    /// <summary>
+    /// Returns the path to the xpu-observer config file.
+    /// </summary>
+    private static string ConfigPath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Nitrous", "xpu-observer.json");
+
+    /// <summary>
+    /// Configuration for the xpu-observer paths.
+    /// </summary>
+    private sealed class ObserverConfig
+    {
+        public string? ObserverSource { get; set; }
+        public string? PythonPath { get; set; }
+    }
+
+    /// <summary>
+    /// Reads the config file if it exists, otherwise returns null.
+    /// </summary>
+    private static ObserverConfig? ReadConfig()
+    {
+        try
+        {
+            if (!File.Exists(ConfigPath)) return null;
+            var json = File.ReadAllText(ConfigPath);
+            return JsonSerializer.Deserialize<ObserverConfig>(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Writes a default config file if it doesn't exist.
+    /// </summary>
+    public static void EnsureConfigFile()
+    {
+        try
+        {
+            if (File.Exists(ConfigPath)) return;
+            var dir = Path.GetDirectoryName(ConfigPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+            var config = new ObserverConfig
+            {
+                ObserverSource = "",
+                PythonPath = ""
+            };
+            var json = JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(ConfigPath, json);
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    public static string ObserverSourcePath => ObserverSource;
+
+    public static string ConfigFilePath => ConfigPath;
+
     private static string ObserverSource
     {
         get
         {
-            // Current xpu-observer (has the WDDM cross-check and a working PDH path).
-            // The corrected checkout is E:/Documents/xpu-observer/src; search all fixed drives
-            // so the path does not depend on the Windows system drive.
+            // 1. Read from config file
+            var config = ReadConfig();
+            if (!string.IsNullOrWhiteSpace(config?.ObserverSource) && Directory.Exists(config.ObserverSource))
+                return config.ObserverSource;
+
+            // 2. Auto-discover on all fixed drives
             var candidates = new List<string>();
             try
             {
@@ -89,6 +154,12 @@ internal static class NpuObserver
     {
         get
         {
+            // 1. Read from config file
+            var config = ReadConfig();
+            if (!string.IsNullOrWhiteSpace(config?.PythonPath) && File.Exists(config.PythonPath))
+                return config.PythonPath;
+
+            // 2. Auto-discover
             var root = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
             var system = Path.Combine(root, "Python314", "python.exe");
             if (File.Exists(system)) return system;
@@ -152,7 +223,7 @@ internal static class NpuObserver
     /// <summary>Structured snapshot of all observer values. Error is set when the read failed.</summary>
     public static XpuSnapshot ReadSnapshot()
     {
-        if (!Available) return Fail("xpu-observer not found (E:/Documents/xpu-observer/src).");
+        if (!Available) return Fail("xpu-observer not found. Create " + ConfigPath + " and set ObserverSource to the xpu-observer/src folder.");
         try
         {
             var psi = new ProcessStartInfo(PythonPath)

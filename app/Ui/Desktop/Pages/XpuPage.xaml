@@ -26,6 +26,10 @@
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom">
                 <TextBlock x:Name="UpdatedText" VerticalAlignment="Center" FontSize="9.5" Margin="0,0,8,0"
                            Foreground="{DynamicResource TextDimBrush}" Text=""/>
+                <Button x:Name="NpuModeButton" Style="{StaticResource SmallButton}" Content="NPU Mode"
+                        Height="26" Padding="12,0" Margin="0,0,8,0" Click="NpuMode_Click"/>
+                <Button x:Name="ConfigureObserverButton" Style="{StaticResource SmallButton}" Content="Configure observer"
+                        Height="26" Padding="12,0" Margin="0,0,8,0" Click="ConfigureObserver_Click"/>
                 <Button x:Name="UpdateObserverButton" Style="{StaticResource SmallButton}" Content="Update observer"
                         Height="26" Padding="12,0" Margin="0,0,8,0" Click="UpdateObserver_Click"/>
                 <Button x:Name="ExportButton" Style="{StaticResource SmallButton}" Content="Export"

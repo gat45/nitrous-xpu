@@ -37,6 +37,8 @@ public sealed partial class XpuPage : UserControl
         EyebrowText.Text = Loc.T("TELEMETRY");
         SubtitleText.Text = Loc.T("NPU, 880M, GPU and CPU in one place.");
         RefreshButton.Content = Loc.T("Refresh");
+        NpuModeButton.Content = Loc.T("NPU Mode");
+        ConfigureObserverButton.Content = Loc.T("Configure observer");
         UpdateObserverButton.Content = Loc.T("Update observer");
         ExportButton.Content = Loc.T("Export");
         StatusText.Text = Loc.T("Live read from xpu-observer. Refresh every 5 s.");
@@ -68,6 +70,50 @@ public sealed partial class XpuPage : UserControl
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => _ = RefreshAsync();
 
+    private void ConfigureObserver_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            NpuObserver.EnsureConfigFile();
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(NpuObserver.ConfigFilePath)
+            {
+                UseShellExecute = true
+            });
+            StatusText.Text = Loc.T("Opened xpu-observer.json. Set ObserverSource and PythonPath, then refresh.");
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = Loc.F("Failed to open config: {0}", ex.Message);
+        }
+    }
+
+    private void NpuMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (!NpuControl.Available)
+        {
+            StatusText.Text = Loc.T("NPU control (xrt-smi) not available.");
+            return;
+        }
+        var menu = new System.Windows.Controls.ContextMenu();
+        foreach (var mode in new[] { "default", "powersaver", "balanced", "performance", "turbo" })
+        {
+            var item = new System.Windows.Controls.MenuItem { Header = Loc.T(mode) };
+            item.Click += (_, _) => _ = SetNpuModeAsync(mode);
+            menu.Items.Add(item);
+        }
+        menu.PlacementTarget = sender as UIElement;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private async Task SetNpuModeAsync(string mode)
+    {
+        StatusText.Text = Loc.T("Setting NPU mode...");
+        var ok = NpuControl.SetMode(mode, out var message);
+        StatusText.Text = message;
+        if (ok) _ = RefreshAsync();
+    }
+
     private void Export_Click(object sender, RoutedEventArgs e) => _ = ExportAsync();
 
     private async Task ExportAsync()
@@ -97,8 +143,14 @@ public sealed partial class XpuPage : UserControl
         StatusText.Text = Loc.T("Updating observer...");
         try
         {
+            var observerDir = System.IO.Path.GetDirectoryName(NpuObserver.ObserverSourcePath);
+            if (string.IsNullOrEmpty(observerDir) || !System.IO.Directory.Exists(observerDir))
+            {
+                StatusText.Text = Loc.T("Observer source not found. Configure xpu-observer.json.");
+                return;
+            }
             var psi = new System.Diagnostics.ProcessStartInfo("git",
-                "-C \"E:\\Documents\\xpu-observer\" pull --ff-only")
+                $"-C \"{observerDir}\" pull --ff-only")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
