@@ -248,7 +248,7 @@ public sealed partial class XpuPage : UserControl
         var card = new ChamferedBorder
         {
             Style = (Style)FindResource("DashPanel"),
-            Margin = new Thickness(0, 0, 0, 10)
+            Margin = new Thickness(0, 0, 0, 6)
         };
 
         var body = new StackPanel();
@@ -309,8 +309,8 @@ public sealed partial class XpuPage : UserControl
         }
         body.Children.Add(new Border
         {
-            Height = 3,
-            Margin = new Thickness(0, 0, 0, 10),
+            Height = 2,
+            Margin = new Thickness(0, 0, 0, 8),
             Background = (Brush)FindResource(accentKey)
         });
         body.Children.Add(header);
@@ -388,12 +388,12 @@ public sealed partial class XpuPage : UserControl
         var valueRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 4, 0, 0)
+            Margin = new Thickness(0, 2, 0, 0)
         };
         valueRow.Children.Add(new TextBlock
         {
             Text = missing ? "n/d" : metric.Value,
-            FontSize = missing ? 16 : 24,
+            FontSize = missing ? 14 : 20,
             FontWeight = FontWeights.Bold,
             Foreground = missing ? muted : (accentKey is not null ? (Brush)FindResource(accentKey) : primary)
         });

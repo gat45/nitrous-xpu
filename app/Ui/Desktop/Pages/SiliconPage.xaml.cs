@@ -72,6 +72,9 @@ public sealed partial class SiliconPage : UserControl
         Scroller.VerticalScrollBarVisibility = SettingsProfile.Get("ShowScrollbars", 1) == 1
             ? ScrollBarVisibility.Auto
             : ScrollBarVisibility.Hidden;
+
+        // Load NPU metrics asynchronously so the page is not blocked.
+        Dispatcher.BeginInvoke(new Action(() => _ = RunNpuUiAsync(null)), DispatcherPriority.Background);
     }
 
     private DashboardViewModel? Vm => DataContext as DashboardViewModel;
@@ -542,7 +545,27 @@ public sealed partial class SiliconPage : UserControl
             var text = await Task.Run(() =>
             {
                 if (mode is not null && !NpuControl.SetMode(mode, out var message)) return message;
-                return "NPU power mode: " + (NpuControl.ReadMode() ?? "unavailable");
+                var modeText = "NPU power mode: " + (NpuControl.ReadMode() ?? "unavailable");
+                // Append key XPU observer metrics when available.
+                if (NpuObserver.Available)
+                {
+                    try
+                    {
+                        var snap = NpuObserver.ReadSnapshot();
+                        if (snap.Error is null)
+                        {
+                            var npu = snap.Npu;
+                            var parts = new List<string>();
+                            foreach (var m in npu.Metrics)
+                            {
+                                if (m.Value != "n/d") parts.Add($"{m.Label}: {m.Value} {m.Unit}".Trim());
+                            }
+                            if (parts.Count > 0) modeText += "\n" + string.Join("  ", parts);
+                        }
+                    }
+                    catch { /* keep mode text only */ }
+                }
+                return modeText;
             });
             NpuStatusText.Text = text;
             Logger.Info("NPU: " + text);
