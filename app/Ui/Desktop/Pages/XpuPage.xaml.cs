@@ -387,7 +387,7 @@ public sealed partial class XpuPage : UserControl
                 Child = new TextBlock
                 {
                     Text = badge,
-                    FontSize = 8,
+                    FontSize = 7,
                     FontWeight = FontWeights.Bold,
                     Foreground = (Brush)FindResource("TextDimBrush")
                 }
@@ -425,7 +425,7 @@ public sealed partial class XpuPage : UserControl
     {
         var block = new TextBlock
         {
-            FontSize = 8.5,
+            FontSize = 7.5,
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 12,
             Margin = new Thickness(0, 0, TileGap, 1),
@@ -483,7 +483,7 @@ public sealed partial class XpuPage : UserControl
         valueRow.Children.Add(new TextBlock
         {
             Text = missing ? "n/d" : metric.Value,
-            FontSize = missing ? 10 : 14,
+            FontSize = missing ? 8 : 10,
             FontWeight = FontWeights.Bold,
             Foreground = missing ? muted : (accentKey is not null ? (Brush)FindResource(accentKey) : primary)
         });
@@ -492,7 +492,7 @@ public sealed partial class XpuPage : UserControl
             valueRow.Children.Add(new TextBlock
             {
                 Text = metric.Unit,
-                FontSize = 8,
+                FontSize = 7,
                 Margin = new Thickness(4, 0, 0, 4),
                 VerticalAlignment = System.Windows.VerticalAlignment.Bottom,
                 Foreground = muted
@@ -519,7 +519,7 @@ public sealed partial class XpuPage : UserControl
                     Foreground = muted
                 });
             }
-            var gaugeSize = 16.0;
+            var gaugeSize = 12.0;
             var gauge = new RadialArcGauge
             {
                 Width = gaugeSize,
