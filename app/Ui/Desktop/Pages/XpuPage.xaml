@@ -48,6 +48,11 @@
                 <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource DarkScrollBar}"/>
             </ScrollViewer.Resources>
             <StackPanel Margin="0,0,8,0">
+                <Border x:Name="BannerBorder" Margin="0,0,0,8" Padding="10,6" CornerRadius="4"
+                        Background="{DynamicResource WarnBrush}" Visibility="Collapsed">
+                    <TextBlock x:Name="BannerText" FontSize="10" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextPrimaryBrush}" Text=""/>
+                </Border>
                 <TextBlock x:Name="StatusText" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,2"
                            Foreground="{DynamicResource TextMutedBrush}" Text=""/>
                 <TextBlock x:Name="LegendText" FontSize="9" TextWrapping="Wrap" Margin="0,0,0,10"

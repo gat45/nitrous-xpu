@@ -48,6 +48,11 @@ public sealed partial class XpuPage : UserControl
     internal void OnShown()
     {
         _visible = true;
+        if (!NpuObserver.Available)
+        {
+            BannerBorder.Visibility = Visibility.Visible;
+            BannerText.Text = "xpu-observer not found. Click 'Configure observer' to set the path.";
+        }
         _ = RefreshAsync();
         // The timer and its handler are created once: a second OnShown after OnHidden must not
         // add a second Tick handler (that would call RefreshAsync twice per tick).
@@ -194,8 +199,11 @@ public sealed partial class XpuPage : UserControl
             if (snapshot.Error is not null)
             {
                 StatusText.Text = snapshot.Error;
+                BannerBorder.Visibility = Visibility.Visible;
+                BannerText.Text = snapshot.Error;
                 return;
             }
+            BannerBorder.Visibility = Visibility.Collapsed;
 
             _lastSnapshot = snapshot;
             CardsHost.Children.Clear();
