@@ -22,7 +22,7 @@ namespace Nitrous.Ui.Desktop.Pages;
 /// <summary>The XPU page: NPU, iGPU 880M, dGPU, CPU/RAM and processes, read live from xpu-observer.</summary>
 public sealed partial class XpuPage : UserControl
 {
-    private const double TileGap = 8;
+    private const double TileGap = 4;
 
     private DispatcherTimer? _timer;
     private bool _busy;
@@ -302,7 +302,7 @@ public sealed partial class XpuPage : UserControl
             var tiles = new UniformGrid
             {
                 Columns = ColumnsFor(device.Metrics.Count),
-                Margin = new Thickness(0, 2, 0, 0)
+                Margin = new Thickness(0, 1, 0, 0)
             };
             foreach (var metric in device.Metrics)
                 tiles.Children.Add(BuildTile(metric, null, accentKey));
@@ -365,8 +365,8 @@ public sealed partial class XpuPage : UserControl
             var sub = new TextBlock
             {
                 Text = subtitle,
-                FontSize = 9.5,
-                Margin = new Thickness(10, 0, 0, 0),
+                FontSize = 8,
+                Margin = new Thickness(8, 0, 0, 0),
                 VerticalAlignment = System.Windows.VerticalAlignment.Center,
                 Foreground = (Brush)FindResource("TextMutedBrush")
             };
@@ -387,7 +387,7 @@ public sealed partial class XpuPage : UserControl
                 Child = new TextBlock
                 {
                     Text = badge,
-                    FontSize = 7,
+                    FontSize = 6,
                     FontWeight = FontWeights.Bold,
                     Foreground = (Brush)FindResource("TextDimBrush")
                 }
@@ -398,7 +398,7 @@ public sealed partial class XpuPage : UserControl
         body.Children.Add(new Border
         {
             Height = 2,
-            Margin = new Thickness(0, 0, 0, 8),
+            Margin = new Thickness(0, 0, 0, 4),
             Background = (Brush)FindResource(accentKey)
         });
         body.Children.Add(header);
@@ -425,7 +425,7 @@ public sealed partial class XpuPage : UserControl
     {
         var block = new TextBlock
         {
-            FontSize = 7.5,
+            FontSize = 6.5,
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 12,
             Margin = new Thickness(0, 0, TileGap, 1),
@@ -470,7 +470,7 @@ public sealed partial class XpuPage : UserControl
         stack.Children.Add(new TextBlock
         {
             Text = (labelOverride ?? DisplayLabel(metric.Label)).ToUpperInvariant(),
-            FontSize = 8,
+            FontSize = 7,
             FontWeight = FontWeights.Bold,
             Foreground = dim
         });
@@ -483,7 +483,7 @@ public sealed partial class XpuPage : UserControl
         valueRow.Children.Add(new TextBlock
         {
             Text = missing ? "n/d" : metric.Value,
-            FontSize = missing ? 8 : 10,
+            FontSize = missing ? 7 : 9,
             FontWeight = FontWeights.Bold,
             Foreground = missing ? muted : (accentKey is not null ? (Brush)FindResource(accentKey) : primary)
         });
@@ -492,7 +492,7 @@ public sealed partial class XpuPage : UserControl
             valueRow.Children.Add(new TextBlock
             {
                 Text = metric.Unit,
-                FontSize = 7,
+                FontSize = 6,
                 Margin = new Thickness(4, 0, 0, 4),
                 VerticalAlignment = System.Windows.VerticalAlignment.Bottom,
                 Foreground = muted
@@ -513,13 +513,13 @@ public sealed partial class XpuPage : UserControl
                 stack.Children.Add(new TextBlock
                 {
                     Text = clamped.ToString("P0"),
-                    FontSize = 9,
+                    FontSize = 7,
                     HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
                     Margin = new Thickness(0, 2, 0, 0),
                     Foreground = muted
                 });
             }
-            var gaugeSize = 12.0;
+            var gaugeSize = 10.0;
             var gauge = new RadialArcGauge
             {
                 Width = gaugeSize,
@@ -530,7 +530,7 @@ public sealed partial class XpuPage : UserControl
                 ValueBrush = (Brush)FindResource(labelColor),
                 InnerBrush = (Brush)FindResource("LineBrush"),
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                Margin = new Thickness(0, 4, 0, 0)
+                Margin = new Thickness(0, 2, 0, 0)
             };
             stack.Children.Add(gauge);
         }
@@ -539,7 +539,7 @@ public sealed partial class XpuPage : UserControl
         var tile = new Border
         {
             Margin = new Thickness(0, 0, TileGap, TileGap),
-            Padding = new Thickness(14, 12, 14, 12),
+            Padding = new Thickness(4, 2, 4, 2),
             Background = (Brush)FindResource("WellBrush"),
             BorderBrush = tileAccent,
             BorderThickness = new Thickness(1.5),
