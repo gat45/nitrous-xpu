@@ -207,7 +207,6 @@ public sealed partial class XpuPage : UserControl
 
             _lastSnapshot = snapshot;
             CardsHost.Children.Clear();
-            CardsHost.Children.Add(BuildSummary(snapshot));
             // Row 1: NPU + dGPU side by side
             var row1 = new Grid { Margin = new Thickness(0, 0, 0, 4) };
             row1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -507,7 +506,7 @@ public sealed partial class XpuPage : UserControl
                     Foreground = muted
                 });
             }
-            var gaugeSize = 24.0;
+            var gaugeSize = 20.0;
             var gauge = new RadialArcGauge
             {
                 Width = gaugeSize,
