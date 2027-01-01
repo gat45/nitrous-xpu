@@ -510,6 +510,7 @@
 										<Button Content="GPU Default (95 W)" Style="{StaticResource SmallButton}" Margin="0,0,6,4" Click="GpuPowerDefault_Click"/>
 									</WrapPanel>
 									<TextBlock x:Name="NpuStatusText" Margin="0,8,0,0" FontSize="9.5" LineHeight="14" TextWrapping="Wrap"
+									           FontFamily="{DynamicResource NumFontFamily}"
 									           Foreground="{DynamicResource TextMutedBrush}" Text="NPU: loading..."
 									           MaxHeight="120"/>
 									<WrapPanel Margin="0,6,0,0">

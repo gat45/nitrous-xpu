@@ -489,21 +489,20 @@ public sealed partial class XpuPage : UserControl
                     Foreground = muted
                 });
             }
-            var track = new Grid
+            var gaugeSize = 48.0;
+            var gauge = new RadialArcGauge
             {
-                Height = 6,
-                Margin = new Thickness(0, 4, 0, 0),
-                Background = (Brush)FindResource("LineBrush")
+                Width = gaugeSize,
+                Height = gaugeSize,
+                Value = clamped * 100,
+                TrackBrush = (Brush)FindResource("TrackBrush"),
+                TickBrush = (Brush)FindResource("Line2Brush"),
+                ValueBrush = barBrush,
+                InnerBrush = (Brush)FindResource("LineBrush"),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                Margin = new Thickness(0, 4, 0, 0)
             };
-            if (clamped > 0.005)
-            {
-                track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(clamped, GridUnitType.Star) });
-                track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - clamped, GridUnitType.Star) });
-                var fill = new Border { Background = barBrush };
-                Grid.SetColumn(fill, 0);
-                track.Children.Add(fill);
-            }
-            stack.Children.Add(track);
+            stack.Children.Add(gauge);
         }
 
         var tileAccent = accentKey is not null ? (Brush)FindResource(accentKey) : (Brush)FindResource("LineBrush");
